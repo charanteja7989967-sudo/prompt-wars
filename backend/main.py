@@ -18,7 +18,7 @@ from backend.agents.hazard_agent import (
     trigger_flood_hazard,
 )
 from backend.agents.intake_agent import process_sos_message
-from backend.config import FRONTEND_DIR, SIM_TICK_SECONDS, reload_env
+from backend.config import FRONTEND_DIR, PORT, SIM_TICK_SECONDS, reload_env
 from backend.models import (
     BridgeCollapseRequest,
     FloodTriggerRequest,
@@ -247,3 +247,9 @@ async def api_collapse_bridge(req: Optional[BridgeCollapseRequest] = Body(defaul
     if world.auto_mode:
         _coordinator_wakeup.set()
     return {"trigger": result, "world": world.snapshot()}
+
+
+if __name__ == "__main__":
+    import uvicorn
+
+    uvicorn.run("backend.main:app", host="0.0.0.0", port=PORT)

@@ -9,11 +9,11 @@ DATA_FILE = ROOT_DIR / "data" / "bengaluru_world.json"
 FRONTEND_DIR = ROOT_DIR / "frontend"
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 
-load_dotenv(ROOT_DIR / ".env", override=True)
+load_dotenv(ROOT_DIR / ".env", override=False)
 
 
 def reload_env() -> None:
-    load_dotenv(ROOT_DIR / ".env", override=True)
+    load_dotenv(ROOT_DIR / ".env", override=False)
 
 
 def get_gemini_api_key() -> str:
