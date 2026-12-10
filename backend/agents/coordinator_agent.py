@@ -22,6 +22,7 @@ from backend.models import (
     VehicleStatus,
 )
 from backend.services.inventory import (
+    can_fulfill,
     find_eligible_warehouses,
     release_stock,
     reserve_stock,
@@ -30,6 +31,7 @@ from backend.services.routing import (
     dijkstra_shortest_path,
     find_edge_between,
     haversine_km,
+    nearest_node,
     route_coordinates,
 )
 from backend.world.state import world
@@ -203,6 +205,119 @@ def _max_reachable_idle_capacity() -> int:
         return max(caps) if caps else 0
 
 
+def propose_plan_for_order(order_id: str) -> Dict[str, Any]:
+    """Compute the best (warehouse, idle vehicle, safe distance_km) proposal excluding rejected_plans."""
+    with world._lock:
+        order = world.orders.get(order_id)
+        if not order or order.status not in (OrderStatus.PENDING, OrderStatus.BLOCKED):
+            return {"proposed": False}
+
+        idle_vehs = [v for v in world.vehicles.values() if v.status == VehicleStatus.IDLE]
+        if not idle_vehs:
+            order.proposed_warehouse_id = None
+            order.proposed_vehicle_id = None
+            order.proposed_distance_km = None
+            return {"proposed": False, "reason": "No idle vehicles"}
+
+        max_cap = max(v.capacity for v in idle_vehs)
+        load_bundle = order.items
+        if load_bundle.total_units() > max_cap and max_cap >= 25:
+            load_bundle, _ = _split_bundle_for_capacity(order.items, max_cap)
+        need_units = load_bundle.total_units()
+
+        candidates: List[Tuple[float, int, str, str]] = []
+        for wh in world.warehouses.values():
+            if not can_fulfill(wh, load_bundle):
+                continue
+            for veh in idle_vehs:
+                if veh.capacity < need_units:
+                    continue
+                route_info = compute_safe_delivery_route(veh.current_node, wh.node_id, order.target_node)
+                if not route_info.get("reachable"):
+                    continue
+                candidates.append((float(route_info["total_distance_km"]), veh.capacity, wh.id, veh.id))
+
+        candidates.sort(key=lambda x: (x[0], x[1]))
+        rejected_set = set(order.rejected_plans)
+        filtered = [c for c in candidates if f"{c[2]}|{c[3]}" not in rejected_set]
+
+        if not filtered and candidates:
+            # All current combinations were rejected once; keep only the most recent rejection if multiple exist
+            last_rejected = order.rejected_plans[-1] if order.rejected_plans else None
+            order.rejected_plans = [last_rejected] if (last_rejected and len(candidates) > 1) else []
+            filtered = [c for c in candidates if f"{c[2]}|{c[3]}" not in set(order.rejected_plans)]
+
+        if not filtered:
+            order.proposed_warehouse_id = None
+            order.proposed_vehicle_id = None
+            order.proposed_distance_km = None
+            return {"proposed": False}
+
+        dist_km, _cap, wh_id, veh_id = filtered[0]
+        order.proposed_warehouse_id = wh_id
+        order.proposed_vehicle_id = veh_id
+        order.proposed_distance_km = dist_km
+        world.state_version += 1
+        return {
+            "proposed": True,
+            "warehouse_id": wh_id,
+            "vehicle_id": veh_id,
+            "distance_km": dist_km,
+        }
+
+
+def propose_plans_for_pending_orders() -> None:
+    """Refresh proposed truck, warehouse, and distance for all orders awaiting approval."""
+    with world._lock:
+        pending_ids = [
+            o.id
+            for o in sort_orders_by_priority(list(world.orders.values()))
+            if o.status == OrderStatus.PENDING and o.approval_status == "pending_approval"
+        ]
+    for oid in pending_ids:
+        propose_plan_for_order(oid)
+
+
+def reject_and_repropose_order(order_id: str) -> Optional[Dict[str, Any]]:
+    """Keep the order pending in Approve mode, blacklist current proposal, and propose the next-best plan."""
+    with world._lock:
+        order = world.orders.get(order_id)
+        if not order or order.status in (OrderStatus.DELIVERED, OrderStatus.IN_TRANSIT):
+            return None
+        old_wh = order.proposed_warehouse_id
+        old_veh = order.proposed_vehicle_id
+        if old_wh and old_veh:
+            pair_key = f"{old_wh}|{old_veh}"
+            if pair_key not in order.rejected_plans:
+                order.rejected_plans.append(pair_key)
+        order.status = OrderStatus.PENDING
+        order.approval_status = "pending_approval"
+
+    next_plan = propose_plan_for_order(order_id)
+    with world._lock:
+        order = world.orders[order_id]
+        old_veh_name = world.vehicles[old_veh].name if old_veh and old_veh in world.vehicles else "previous plan"
+        if next_plan.get("proposed"):
+            new_wh = world.warehouses[next_plan["warehouse_id"]].name
+            new_veh = world.vehicles[next_plan["vehicle_id"]].name
+            detail = (
+                f"Rejected {old_veh_name} for {order.location_name}; kept order pending and proposed "
+                f"next-best: {new_veh} from {new_wh} ({next_plan['distance_km']} km)."
+            )
+        else:
+            detail = f"Rejected {old_veh_name} for {order.location_name}; order kept pending (no alternate idle vehicle available)."
+        world.state_version += 1
+
+    world.add_event(
+        agent="CoordinatorAgent",
+        action="plan_rejected_next_proposed",
+        detail=detail,
+        level="warning",
+        order_id=order_id,
+    )
+    return {"order_id": order_id, "next_plan": next_plan}
+
+
 def _preview_cycle_candidates(ordered_pending: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Simulate greedy feasible matches so the single Gemini call sees exact capacities, warehouses, and km."""
     with world._lock:
@@ -349,15 +464,46 @@ def dispatch_relief_order(
                 order_id=order.id,
             )
 
-    wh_id = run_inventory_agent(order)
+    wh_id = None
+    veh_id = None
+    # Honor the operator-approved proposed plan if it is still feasible and idle
+    with world._lock:
+        if order.proposed_warehouse_id and order.proposed_vehicle_id:
+            p_wh = world.warehouses.get(order.proposed_warehouse_id)
+            p_veh = world.vehicles.get(order.proposed_vehicle_id)
+            if (
+                p_wh
+                and p_veh
+                and p_veh.status == VehicleStatus.IDLE
+                and p_veh.capacity >= order.items.total_units()
+                and can_fulfill(p_wh, order.items)
+            ):
+                route_chk = compute_safe_delivery_route(p_veh.current_node, p_wh.node_id, order.target_node)
+                if route_chk.get("reachable"):
+                    reserve_stock(p_wh, order.items)
+                    order.assigned_warehouse_id = p_wh.id
+                    order.assigned_vehicle_id = p_veh.id
+                    p_veh.assigned_order_id = order.id
+                    order.agent_trace.append(
+                        f"InventoryAgent: Reserved {order.items.total_units()} units at {p_wh.name} (approved plan)."
+                    )
+                    order.agent_trace.append(
+                        f"FleetAgent: Assigned {p_veh.name} (cap {p_veh.capacity}) (approved plan)."
+                    )
+                    wh_id = p_wh.id
+                    veh_id = p_veh.id
+
     if not wh_id:
-        return {"dispatched": False, "error": "No reachable warehouse with sufficient stock"}
+        wh_id = run_inventory_agent(order)
+        if not wh_id:
+            return {"dispatched": False, "error": "No reachable warehouse with sufficient stock"}
 
     warehouse = world.warehouses[wh_id]
-    veh_id = run_fleet_agent(order, warehouse)
     if not veh_id:
-        _rollback_partial_assignment(order, reason="no vehicle with sufficient capacity")
-        return {"dispatched": False, "error": "No idle vehicle with sufficient capacity"}
+        veh_id = run_fleet_agent(order, warehouse)
+        if not veh_id:
+            _rollback_partial_assignment(order, reason="no vehicle with sufficient capacity")
+            return {"dispatched": False, "error": "No idle vehicle with sufficient capacity"}
 
     vehicle = world.vehicles[veh_id]
     route_res = run_route_agent(order, vehicle, warehouse.node_id)
@@ -418,18 +564,134 @@ def dispatch_relief_order(
     }
 
 
+def preempt_for_critical_orders() -> List[Dict[str, Any]]:
+    """
+    If a CRITICAL approved order is waiting and no idle truck can serve it,
+    reassign the nearest truck still 'Heading to warehouse' on a MEDIUM or LOW order.
+    """
+    preempted_dispatches: List[Dict[str, Any]] = []
+    with world._lock:
+        critical_waiting = sort_orders_by_priority(
+            [
+                o
+                for o in world.orders.values()
+                if o.status in (OrderStatus.PENDING, OrderStatus.BLOCKED)
+                and o.approval_status == "approved"
+                and o.medical_urgency == MedicalUrgency.CRITICAL
+            ]
+        )
+
+    for crit in critical_waiting:
+        # Check if any idle truck can already serve this critical order (or partial >=25)
+        with world._lock:
+            idle_vehs = [v for v in world.vehicles.values() if v.status == VehicleStatus.IDLE]
+            if idle_vehs:
+                continue
+
+            # All trucks are busy: look for trucks still "Heading to warehouse" on MEDIUM/LOW orders
+            candidates: List[Tuple[bool, float, Vehicle, ReliefOrder, str]] = []
+            for veh in world.vehicles.values():
+                if veh.status != VehicleStatus.EN_ROUTE or veh.phase != "Heading to warehouse":
+                    continue
+                cur_order = world.orders.get(veh.assigned_order_id or "")
+                if not cur_order or cur_order.medical_urgency not in (
+                    MedicalUrgency.MEDIUM,
+                    MedicalUrgency.LOW,
+                ):
+                    continue
+                anchor = nearest_node(world.nodes, veh.lat, veh.lng)
+                # Find closest eligible warehouse for critical order (or split cap if oversized)
+                check_bundle = crit.items
+                if check_bundle.total_units() > veh.capacity:
+                    if veh.capacity < 25:
+                        continue
+                    check_bundle, _ = _split_bundle_for_capacity(crit.items, veh.capacity)
+                for wh in world.warehouses.values():
+                    if not can_fulfill(wh, check_bundle):
+                        continue
+                    rinfo = compute_safe_delivery_route(anchor.id, wh.node_id, crit.target_node)
+                    if not rinfo.get("reachable"):
+                        continue
+                    fits_full = veh.capacity >= crit.items.total_units()
+                    candidates.append((not fits_full, float(rinfo["total_distance_km"]), veh, cur_order, anchor.id))
+
+            if not candidates:
+                continue
+
+            candidates.sort(key=lambda x: (x[0], x[1]))
+            _not_full, _dist, chosen_veh, low_order, anchor_node_id = candidates[0]
+
+            prev_lat, prev_lng = chosen_veh.lat, chosen_veh.lng
+            # Release stock reservation & revert the MEDIUM/LOW order back to PENDING
+            if low_order.assigned_warehouse_id and low_order.assigned_warehouse_id in world.warehouses:
+                release_stock(world.warehouses[low_order.assigned_warehouse_id], low_order.items)
+            low_order.status = OrderStatus.PENDING
+            low_order.assigned_warehouse_id = None
+            low_order.assigned_vehicle_id = None
+            low_order.delivery_phase = ""
+            low_order.route_nodes = []
+            low_order.route_distance_km = 0.0
+            low_order.proposed_warehouse_id = None
+            low_order.proposed_vehicle_id = None
+            low_order.proposed_distance_km = None
+
+            chosen_veh.status = VehicleStatus.IDLE
+            chosen_veh.assigned_order_id = None
+            chosen_veh.pickup_node = None
+            chosen_veh.phase = ""
+            chosen_veh.route_nodes = []
+            chosen_veh.route_coords = []
+            chosen_veh.route_segment_index = 0
+            chosen_veh.segment_progress = 0.0
+            chosen_veh.current_node = anchor_node_id
+            chosen_veh.lat = world.nodes[anchor_node_id].lat
+            chosen_veh.lng = world.nodes[anchor_node_id].lng
+            world.state_version += 1
+
+        world.add_event(
+            agent="CoordinatorAgent",
+            action="critical_preemption",
+            detail=(
+                f"CRITICAL order for {crit.location_name} arrived while all trucks were busy; "
+                f"reassigned {chosen_veh.name} (was Heading to warehouse for {low_order.medical_urgency.value.upper()} "
+                f"{low_order.location_name})."
+            ),
+            level="warning",
+            order_id=crit.id,
+        )
+
+        res = dispatch_relief_order(crit.id, reason="", used_gemini=False)
+        if res.get("dispatched"):
+            # Smoothly preserve the truck's exact current coordinates if it was mid-segment
+            with world._lock:
+                v_obj = world.vehicles[chosen_veh.id]
+                if haversine_km(prev_lat, prev_lng, v_obj.lat, v_obj.lng) > 0.03:
+                    v_obj.lat = prev_lat
+                    v_obj.lng = prev_lng
+                    v_obj.route_nodes = ["__current__", *v_obj.route_nodes]
+                    v_obj.route_coords = [[prev_lat, prev_lng], *v_obj.route_coords]
+                    v_obj.route_segment_index = 0
+                    v_obj.segment_progress = 0.0
+                    world.state_version += 1
+            preempted_dispatches.append(res)
+
+    return preempted_dispatches
+
+
 def run_coordinator_cycle(max_dispatches: int = 8) -> List[Dict[str, Any]]:
     """
     Run ONE Gemini call per dispatch cycle to rank all pending approved orders and write all reasons,
     verify numbers deterministically in code, and dispatch down the priority queue without stopping.
     """
+    preempt_results = preempt_for_critical_orders()
+
     ordered_pending = get_prioritized_pending_orders()
     if not ordered_pending:
-        return []
+        return preempt_results
 
     idle_count = sum(1 for v in world.vehicles.values() if v.status == VehicleStatus.IDLE)
     if idle_count == 0:
-        return []
+        return preempt_results
 
     previews = _preview_cycle_candidates(ordered_pending)
     feasible_previews = [p for p in previews if p.get("feasible")]
@@ -471,7 +733,7 @@ def run_coordinator_cycle(max_dispatches: int = 8) -> List[Dict[str, Any]]:
         if item["order_id"] not in ranked_ids:
             ranked_ids.append(item["order_id"])
 
-    results: List[Dict[str, Any]] = []
+    results: List[Dict[str, Any]] = list(preempt_results)
     for oid in ranked_ids:
         if len(results) >= max_dispatches:
             break
@@ -485,6 +747,7 @@ def run_coordinator_cycle(max_dispatches: int = 8) -> List[Dict[str, Any]]:
         if res.get("dispatched"):
             results.append(res)
 
+    propose_plans_for_pending_orders()
     return results
 
 

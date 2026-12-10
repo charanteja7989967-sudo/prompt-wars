@@ -187,7 +187,7 @@ function renderMap(world) {
     const temp = world.weather.temperature_c !== null ? ` · ${world.weather.temperature_c}°C` : "";
     document.getElementById("m-weather").textContent = `${rain} mm${temp}`;
   } else {
-    document.getElementById("m-weather").textContent = "Check";
+    document.getElementById("m-weather").textContent = "Weather unavailable";
   }
 
   // Impact counters
@@ -279,6 +279,7 @@ function renderSidebar(world) {
   }
 
   const whMap = new Map(world.warehouses.map((w) => [w.id, w.name]));
+  const vehObjMap = new Map(world.vehicles.map((v) => [v.id, v]));
   const vehMap = new Map(world.vehicles.map((v) => [v.id, v.name]));
   const statusWeight = { in_transit: 0, blocked: 1, pending: 2, assigned: 3, delivered: 4, rejected: 5 };
   const urgencyWeight = { critical: 0, high: 1, medium: 2, low: 3 };
@@ -295,6 +296,12 @@ function renderSidebar(world) {
     .map((o) => {
       const items = o.items;
       const total = items.water + items.food + items.medicine + items.blankets;
+      const itemParts = [
+        items.water > 0 ? `W:${items.water}` : "",
+        items.food > 0 ? `F:${items.food}` : "",
+        items.medicine > 0 ? `M:${items.medicine}` : "",
+        items.blankets > 0 ? `B:${items.blankets}` : "",
+      ].filter(Boolean);
       const whName = whMap.get(o.assigned_warehouse_id) || "Unassigned";
       const vehName = vehMap.get(o.assigned_vehicle_id) || "Waiting vehicle";
       const sosBadge = o.source === "sos_intake" ? `<span class="pill pill-sos">From SOS</span>` : "";
@@ -302,6 +309,20 @@ function renderSidebar(world) {
         o.status === "in_transit" && o.delivery_phase
           ? `<span class="pill pill-phase">${esc(o.delivery_phase)}</span>`
           : "";
+
+      let proposedHtml = "";
+      if (o.status === "pending" && o.approval_status === "pending_approval") {
+        if (o.proposed_vehicle_id && o.proposed_warehouse_id) {
+          const pVeh = vehObjMap.get(o.proposed_vehicle_id);
+          const pWh = whMap.get(o.proposed_warehouse_id) || o.proposed_warehouse_id;
+          const pVehLabel = pVeh ? `${pVeh.name} (cap ${pVeh.capacity})` : o.proposed_vehicle_id;
+          const pDist = o.proposed_distance_km !== null && o.proposed_distance_km !== undefined ? `${o.proposed_distance_km} km` : "—";
+          proposedHtml = `<div class="proposed-plan">Proposed: <strong>${esc(pVehLabel)}</strong> · ${esc(pWh)} · ${esc(pDist)}</div>`;
+        } else {
+          proposedHtml = `<div class="proposed-plan">Proposed: Waiting for next available vehicle</div>`;
+        }
+      }
+
       const approvalBtns =
         o.status === "pending" && o.approval_status === "pending_approval"
           ? `<span class="approval-actions">
@@ -325,8 +346,9 @@ function renderSidebar(world) {
             </span>
           </div>
           <div style="color: #94a3b8;">
-            ${o.people} people · ${total} units (W:${items.water} F:${items.food} M:${items.medicine} B:${items.blankets})
+            ${o.people} people · ${total} units (${itemParts.join(" ")})
           </div>
+          ${proposedHtml}
           <div class="order-footer">
             <span>
               <span class="status-${esc(o.status)}">${esc(o.status.replace("_", " ").toUpperCase())}</span>
@@ -454,12 +476,57 @@ document.getElementById("btn-reset").addEventListener("click", async () => {
   if (res.ok) applyWorld(await res.json());
 });
 
-document.getElementById("weather-pill").addEventListener("click", async () => {
-  const res = await fetch("/api/weather/check", { method: "POST" });
-  if (res.ok) {
-    const data = await res.json();
-    if (data.world) applyWorld(data.world);
+async function syncWeatherFromBrowser() {
+  const weatherEl = document.getElementById("m-weather");
+  const prevText = weatherEl.textContent;
+  try {
+    const omUrl =
+      "https://api.open-meteo.com/v1/forecast?latitude=12.9716&longitude=77.5946" +
+      "&current=temperature_2m,precipitation,rain,weather_code,wind_speed_10m&timezone=Asia%2FKolkata";
+    const omRes = await fetch(omUrl, { signal: AbortSignal.timeout(8000) });
+    if (omRes.ok) {
+      const omData = await omRes.json();
+      const cur = omData.current || {};
+      const reportRes = await fetch("/api/weather/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          temperature_c: cur.temperature_2m ?? null,
+          precipitation_mm: cur.precipitation ?? 0,
+          rain_mm: cur.rain ?? 0,
+          wind_speed_kmh: cur.wind_speed_10m ?? null,
+          weather_code: cur.weather_code ?? null,
+        }),
+      });
+      if (reportRes.ok) {
+        const data = await reportRes.json();
+        if (data.world) applyWorld(data.world);
+        return;
+      }
+    }
+  } catch (_err) {
+    // Fall through to backend weather backup
   }
+
+  try {
+    const res = await fetch("/api/weather/check", { method: "POST" });
+    if (res.ok) {
+      const data = await res.json();
+      if (data.world) applyWorld(data.world);
+      return;
+    }
+  } catch (_err) {
+    // Never break the app on weather failure
+  }
+  if (!currentWorld?.weather?.fetched_at) {
+    weatherEl.textContent = "Weather unavailable";
+  } else {
+    weatherEl.textContent = prevText;
+  }
+}
+
+document.getElementById("weather-pill").addEventListener("click", () => {
+  syncWeatherFromBrowser();
 });
 
 async function setDispatchMode(autoMode) {
@@ -521,5 +588,8 @@ document.getElementById("why-modal").addEventListener("click", (e) => {
 });
 
 fetchWorld()
-  .then(connectStream)
+  .then(() => {
+    connectStream();
+    syncWeatherFromBrowser();
+  })
   .catch((err) => console.error("Failed to load world:", err));

@@ -131,6 +131,10 @@ class ReliefOrder(BaseModel):
     reroute_count: int = 0
     delivery_phase: str = ""
     approval_status: str = "approved"  # pending_approval | approved | rejected
+    proposed_warehouse_id: Optional[str] = None
+    proposed_vehicle_id: Optional[str] = None
+    proposed_distance_km: Optional[float] = None
+    rejected_plans: List[str] = Field(default_factory=list)
 
 
 class HazardZone(BaseModel):
@@ -167,6 +171,7 @@ class WeatherStatus(BaseModel):
     weather_code: Optional[int] = None
     summary: str = "Not yet fetched"
     fetched_at: Optional[str] = None
+    unavailable: bool = False
 
 
 class SOSSubmitRequest(BaseModel):
@@ -186,3 +191,11 @@ class BridgeCollapseRequest(BaseModel):
 
 class ModeToggleRequest(BaseModel):
     auto_mode: bool
+
+
+class WeatherReportRequest(BaseModel):
+    temperature_c: Optional[float] = None
+    precipitation_mm: Optional[float] = None
+    rain_mm: Optional[float] = None
+    wind_speed_kmh: Optional[float] = None
+    weather_code: Optional[int] = None

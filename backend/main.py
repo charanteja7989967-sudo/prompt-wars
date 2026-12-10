@@ -11,9 +11,16 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
 from backend.agents.base import verify_gemini_key
-from backend.agents.coordinator_agent import run_coordinator_cycle
+from backend.agents.coordinator_agent import (
+    propose_plan_for_order,
+    propose_plans_for_pending_orders,
+    reject_and_repropose_order,
+    run_coordinator_cycle,
+)
 from backend.agents.hazard_agent import (
+    assess_weather_status,
     check_live_weather_and_assess,
+    mark_weather_unavailable,
     trigger_bridge_collapse,
     trigger_flood_hazard,
 )
@@ -22,11 +29,14 @@ from backend.config import FRONTEND_DIR, PORT, SIM_TICK_SECONDS, reload_env
 from backend.models import (
     BridgeCollapseRequest,
     FloodTriggerRequest,
+    MedicalUrgency,
     ModeToggleRequest,
     OrderStatus,
     SOSSubmitRequest,
     VehicleStatus,
+    WeatherReportRequest,
 )
+from backend.services.weather import build_weather_status
 from backend.world.state import world
 
 logging.basicConfig(level=logging.INFO)
@@ -62,11 +72,25 @@ async def _auto_coordinator_loop() -> None:
                 and o.approval_status == "approved"
                 for o in world.orders.values()
             )
+            has_critical_approved = any(
+                o.status in (OrderStatus.PENDING, OrderStatus.BLOCKED)
+                and o.approval_status == "approved"
+                and o.medical_urgency == MedicalUrgency.CRITICAL
+                for o in world.orders.values()
+            )
             has_idle = any(v.status == VehicleStatus.IDLE for v in world.vehicles.values())
+            has_unproposed_approval = any(
+                o.status == OrderStatus.PENDING
+                and o.approval_status == "pending_approval"
+                and not o.proposed_vehicle_id
+                for o in world.orders.values()
+            )
 
-        if has_approved_pending and has_idle:
+        if has_approved_pending and (has_idle or has_critical_approved):
             async with _dispatch_lock:
                 await asyncio.to_thread(run_coordinator_cycle)
+        elif has_unproposed_approval and has_idle:
+            await asyncio.to_thread(propose_plans_for_pending_orders)
 
 
 async def _weather_poll_loop() -> None:
@@ -76,6 +100,7 @@ async def _weather_poll_loop() -> None:
             await check_live_weather_and_assess()
         except Exception as exc:  # noqa: BLE001
             logger.warning("Open-Meteo weather fetch failed: %s", exc)
+            mark_weather_unavailable()
         await asyncio.sleep(300)
 
 
@@ -156,32 +181,39 @@ async def stream_world() -> StreamingResponse:
 
 @app.post("/api/reset")
 async def reset_world() -> dict:
+    _coordinator_wakeup.clear()
     world.load_seed()
     try:
         await check_live_weather_and_assess()
     except Exception as exc:  # noqa: BLE001
         logger.warning("Weather refresh after reset failed: %s", exc)
+        mark_weather_unavailable()
     return world.snapshot()
 
 
 @app.post("/api/orders/seed")
 async def seed_orders() -> dict:
     created = world.seed_camp_orders()
-    if created and world.auto_mode:
-        _coordinator_wakeup.set()
+    if created:
+        if world.auto_mode:
+            _coordinator_wakeup.set()
+        else:
+            await asyncio.to_thread(propose_plans_for_pending_orders)
     return {"created": len(created), "world": world.snapshot()}
 
 
 @app.post("/api/coordinator/run")
 async def run_coordinator() -> dict:
     if _dispatch_lock.locked():
-        return {"busy": True, "dispatched": []}
+        return {"busy": True, "dispatched": [], "world": world.snapshot()}
     async with _dispatch_lock:
         if not any(
             o.status in (OrderStatus.PENDING, OrderStatus.BLOCKED)
             for o in world.orders.values()
         ):
             world.seed_camp_orders()
+        if not world.auto_mode:
+            await asyncio.to_thread(propose_plans_for_pending_orders)
         results = await asyncio.to_thread(run_coordinator_cycle)
         return {"dispatched": results, "world": world.snapshot()}
 
@@ -191,6 +223,8 @@ async def set_mode(req: ModeToggleRequest) -> dict:
     world.set_auto_mode(req.auto_mode)
     if req.auto_mode:
         _coordinator_wakeup.set()
+    else:
+        await asyncio.to_thread(propose_plans_for_pending_orders)
     return {"auto_mode": world.auto_mode, "world": world.snapshot()}
 
 
@@ -205,10 +239,10 @@ async def accept_order(order_id: str) -> dict:
 
 @app.post("/api/orders/{order_id}/reject")
 async def reject_order(order_id: str) -> dict:
-    order = world.reject_order(order_id)
-    if not order:
+    res = await asyncio.to_thread(reject_and_repropose_order, order_id)
+    if not res:
         raise HTTPException(status_code=404, detail="Order not found or already in transit/delivered")
-    return {"rejected": True, "order_id": order.id, "world": world.snapshot()}
+    return {"rejected": True, "kept_pending": True, **res, "world": world.snapshot()}
 
 
 @app.post("/api/sos")
@@ -218,17 +252,31 @@ async def submit_sos(req: SOSSubmitRequest) -> dict:
         raise HTTPException(status_code=400, detail=res.get("error", "Invalid SOS message"))
     if world.auto_mode:
         _coordinator_wakeup.set()
+    else:
+        await asyncio.to_thread(propose_plan_for_order, res["order_id"])
     return {"sos": res, "world": world.snapshot()}
 
 
 @app.post("/api/weather/check")
-async def check_weather() -> dict:
+async def check_weather(report: Optional[WeatherReportRequest] = Body(default=None)) -> dict:
+    if report is not None:
+        weather = build_weather_status(
+            temperature_c=report.temperature_c,
+            precipitation_mm=report.precipitation_mm,
+            rain_mm=report.rain_mm,
+            wind_speed_kmh=report.wind_speed_kmh,
+            weather_code=report.weather_code,
+        )
+        res = await asyncio.to_thread(assess_weather_status, weather, "Browser Open-Meteo")
+        return {"ok": True, "result": res, "world": world.snapshot()}
+
     try:
         res = await check_live_weather_and_assess()
-        return {"result": res, "world": world.snapshot()}
+        return {"ok": True, "result": res, "world": world.snapshot()}
     except Exception as exc:  # noqa: BLE001
         logger.warning("Manual weather check failed: %s", exc)
-        raise HTTPException(status_code=502, detail="Weather provider unreachable")
+        mark_weather_unavailable()
+        return {"ok": False, "error": "Weather unavailable", "world": world.snapshot()}
 
 
 @app.post("/api/triggers/flood")

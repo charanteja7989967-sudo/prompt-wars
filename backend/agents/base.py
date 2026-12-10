@@ -39,7 +39,7 @@ def verify_gemini_key() -> bool:
         if getattr(model_info, "name", None):
             world.set_gemini_status(
                 True,
-                f"Gemini API connected ({model}) via .env GEMINI_API_KEY.",
+                "Gemini API connected",
             )
             return True
         world.set_gemini_status(False, "Gemini unavailable, using rule-based plan.")

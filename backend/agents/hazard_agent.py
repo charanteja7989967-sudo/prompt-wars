@@ -173,9 +173,8 @@ def trigger_bridge_collapse(edge_id: Optional[str] = None) -> Dict[str, Any]:
     )
 
 
-async def check_live_weather_and_assess() -> Dict[str, Any]:
-    """Fetch Open-Meteo weather for Bengaluru and let Hazard Agent assess if a weather hazard should be raised."""
-    weather: WeatherStatus = await fetch_bengaluru_weather()
+def assess_weather_status(weather: WeatherStatus, source: str = "Open-Meteo") -> Dict[str, Any]:
+    """Update world weather and raise a flood hazard zone if live weather exceeds severe thresholds."""
     with world._lock:
         world.weather = weather
         world.state_version += 1
@@ -191,7 +190,7 @@ async def check_live_weather_and_assess() -> Dict[str, Any]:
             lat=lat,
             lng=lng,
             radius_m=radius_m,
-            description=f"Live Open-Meteo trigger ({weather.summary})",
+            description=f"Live {source} trigger ({weather.summary})",
         )
 
     severe = rain >= 5.0 or wind >= 35.0 or code in {65, 81, 82, 95, 96, 99}
@@ -199,11 +198,11 @@ async def check_live_weather_and_assess() -> Dict[str, Any]:
 
     if severe:
         user_prompt = (
-            f"Live Bengaluru weather from Open-Meteo: {weather.summary}. "
+            f"Live Bengaluru weather from {source}: {weather.summary}. "
             f"Heavy weather threshold exceeded. Call create_weather_flood_zone at a low-lying Bengaluru "
             f"corridor (e.g. Bellandur 12.9279, 77.6762 with radius 1800m)."
         )
-        _text, calls, used_gemini = run_gemini_tool_agent(
+        _text, calls, _used_gemini = run_gemini_tool_agent(
             agent_name="HazardAgent",
             system_prompt=SYSTEM_PROMPT,
             user_prompt=user_prompt,
@@ -219,8 +218,24 @@ async def check_live_weather_and_assess() -> Dict[str, Any]:
         world.add_event(
             agent="HazardAgent",
             action="weather_checked",
-            detail=f"Open-Meteo Bengaluru: {weather.summary}. No new weather road closures required.",
+            detail=f"{source} Bengaluru: {weather.summary}. No new weather road closures required.",
             level="info",
         )
 
     return {"weather": weather.model_dump(), "severe": severe, "hazard": hazard_created}
+
+
+def mark_weather_unavailable() -> WeatherStatus:
+    """Keep last known weather if present, otherwise mark weather unavailable without failing."""
+    with world._lock:
+        world.weather.unavailable = True
+        if not world.weather.fetched_at:
+            world.weather.summary = "Weather unavailable"
+        world.state_version += 1
+        return world.weather
+
+
+async def check_live_weather_and_assess() -> Dict[str, Any]:
+    """Fetch Open-Meteo weather from backend as backup and let Hazard Agent assess it."""
+    weather: WeatherStatus = await fetch_bengaluru_weather()
+    return assess_weather_status(weather, source="Open-Meteo")

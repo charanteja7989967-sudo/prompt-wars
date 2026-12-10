@@ -554,6 +554,15 @@ body {
   cursor: pointer;
 }
 
+.proposed-plan {
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font-size: 0.73rem;
+  color: #bae6fd;
+}
+
 /* Custom Leaflet DivIcons */
 .marker-badge {
   display: flex;
