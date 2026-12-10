@@ -1,9 +1,32 @@
-const map = L.map("map", { zoomControl: true }).setView([12.9716, 77.5946], 12);
+// Backend origin: "" = same origin (FastAPI serves this page). Set by config.js for the Vercel deploy.
+const API_BASE = String(window.RELIEFSWARM_API_BASE || "").replace(/\/+$/, "");
+const api = (path) => `${API_BASE}${path}`;
 
-L.tileLayer("https://basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png", {
-  attribution: "© OpenStreetMap contributors, © CARTO",
-  maxZoom: 18,
-}).addTo(map);
+const BLR_CENTER = [12.9716, 77.5946];
+const SVG_NS = "http://www.w3.org/2000/svg";
+const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+const map = L.map("map", { zoomControl: true, maxZoom: 18 }).setView(BLR_CENTER, 12);
+
+// Esri Dark Gray Canvas: free, no API key.
+L.tileLayer(
+  "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
+  {
+    attribution: "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ",
+    maxNativeZoom: 16,
+    maxZoom: 18,
+  }
+).addTo(map);
+
+window.addEventListener("resize", () => map.invalidateSize());
+setTimeout(() => map.invalidateSize(), 150);
+
+// Custom panes: rings (above tiles, below roads) · routes (above roads) · glows (below markers)
+for (const [name, z] of [["ringsPane", 250], ["routePane", 420], ["glowPane", 450]]) {
+  const pane = map.createPane(name);
+  pane.style.zIndex = String(z);
+  pane.style.pointerEvents = "none";
+}
 
 const layers = {
   edges: L.layerGroup().addTo(map),
@@ -13,11 +36,203 @@ const layers = {
   warehouses: L.layerGroup().addTo(map),
   camps: L.layerGroup().addTo(map),
   vehicles: L.layerGroup().addTo(map),
+  glows: L.layerGroup().addTo(map),
 };
+
+/* ---------- Sci-fi rings centered on Bengaluru ---------- */
+function svgEl(tag, attrs = {}) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  return el;
+}
+
+function ringArc(r, startDeg, endDeg) {
+  const toXY = (deg) => {
+    const rad = ((deg - 90) * Math.PI) / 180;
+    return [500 + r * Math.cos(rad), 500 + r * Math.sin(rad)];
+  };
+  const [x1, y1] = toXY(startDeg);
+  const [x2, y2] = toXY(endDeg);
+  const large = endDeg - startDeg > 180 ? 1 : 0;
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+}
+
+function spinning(group, seconds, reverse = false) {
+  if (REDUCED_MOTION) return group;
+  group.appendChild(
+    svgEl("animateTransform", {
+      attributeName: "transform",
+      type: "rotate",
+      from: `${reverse ? 360 : 0} 500 500`,
+      to: `${reverse ? 0 : 360} 500 500`,
+      dur: `${seconds}s`,
+      repeatCount: "indefinite",
+    })
+  );
+  return group;
+}
+
+function buildRingsOverlay() {
+  const svg = svgEl("svg", { viewBox: "0 0 1000 1000", preserveAspectRatio: "xMidYMid meet" });
+  svg.classList.add("scifi-rings");
+  const stroke = { fill: "none", stroke: "#02EEFF", "vector-effect": "non-scaling-stroke" };
+
+  // Static frame: outer dotted ring, faint inner rings, crosshair
+  svg.appendChild(svgEl("circle", { cx: 500, cy: 500, r: 490, ...stroke, "stroke-opacity": 0.22, "stroke-dasharray": "1 6" }));
+  svg.appendChild(svgEl("circle", { cx: 500, cy: 500, r: 210, ...stroke, "stroke-opacity": 0.1 }));
+  svg.appendChild(svgEl("circle", { cx: 500, cy: 500, r: 120, ...stroke, "stroke-opacity": 0.14, "stroke-dasharray": "2 6" }));
+  svg.appendChild(svgEl("line", { x1: 500, y1: 30, x2: 500, y2: 970, ...stroke, "stroke-opacity": 0.06 }));
+  svg.appendChild(svgEl("line", { x1: 30, y1: 500, x2: 970, y2: 500, ...stroke, "stroke-opacity": 0.06 }));
+  svg.appendChild(svgEl("circle", { cx: 500, cy: 500, r: 5, ...stroke, "stroke-opacity": 0.4 }));
+
+  // Ring A: graduated bezel with ticks (slow clockwise)
+  const bezel = svgEl("g");
+  bezel.appendChild(svgEl("circle", { cx: 500, cy: 500, r: 440, ...stroke, "stroke-opacity": 0.16 }));
+  for (let deg = 0; deg < 360; deg += 3) {
+    const major = deg % 30 === 0;
+    const rad = (deg * Math.PI) / 180;
+    const r1 = 440;
+    const r2 = major ? 468 : 450;
+    bezel.appendChild(
+      svgEl("line", {
+        x1: 500 + r1 * Math.cos(rad), y1: 500 + r1 * Math.sin(rad),
+        x2: 500 + r2 * Math.cos(rad), y2: 500 + r2 * Math.sin(rad),
+        ...stroke, "stroke-opacity": major ? 0.32 : 0.12,
+      })
+    );
+  }
+  svg.appendChild(spinning(bezel, 160));
+
+  // Ring B: segmented arcs (counter-clockwise)
+  const segs = svgEl("g");
+  for (const [a, b] of [[8, 70], [96, 150], [178, 262], [290, 340]]) {
+    segs.appendChild(svgEl("path", { d: ringArc(360, a, b), ...stroke, "stroke-opacity": 0.24, "stroke-width": 1.5 }));
+  }
+  svg.appendChild(spinning(segs, 90, true));
+
+  // Ring C: inner short arcs (faster clockwise)
+  const inner = svgEl("g");
+  for (const [a, b] of [[0, 40], [120, 160], [240, 280]]) {
+    inner.appendChild(svgEl("path", { d: ringArc(280, a, b), ...stroke, "stroke-opacity": 0.3, "stroke-width": 2 }));
+  }
+  svg.appendChild(spinning(inner, 48));
+
+  // Radar sweep wedge
+  const sweepGrad = svgEl("linearGradient", { id: "ring-sweep", x1: 0, y1: 0, x2: 1, y2: 0 });
+  sweepGrad.appendChild(svgEl("stop", { offset: "0%", "stop-color": "#02EEFF", "stop-opacity": 0 }));
+  sweepGrad.appendChild(svgEl("stop", { offset: "100%", "stop-color": "#02EEFF", "stop-opacity": 0.09 }));
+  const defs = svgEl("defs");
+  defs.appendChild(sweepGrad);
+  svg.insertBefore(defs, svg.firstChild);
+  const sweep = svgEl("g");
+  sweep.appendChild(svgEl("path", { d: `M 500 500 L 500 60 ${ringArc(440, 0, 32).replace(/^M [^A]+/, "")} Z`, fill: "url(#ring-sweep)" }));
+  svg.appendChild(spinning(sweep, 14));
+
+  const dLat = 0.16;
+  const dLng = dLat / Math.cos((BLR_CENTER[0] * Math.PI) / 180);
+  const bounds = [
+    [BLR_CENTER[0] - dLat, BLR_CENTER[1] - dLng],
+    [BLR_CENTER[0] + dLat, BLR_CENTER[1] + dLng],
+  ];
+  const overlay = L.svgOverlay(svg, bounds, { pane: "ringsPane", interactive: false }).addTo(map);
+  const syncRingVisibility = () => {
+    svg.style.display = map.getZoom() >= 15 ? "none" : "";
+  };
+  map.on("zoomend", syncRingVisibility);
+  syncRingVisibility();
+  return overlay;
+}
+
+buildRingsOverlay();
+
+/* ---------- Gradient route renderer (#02EEFF → #7FA0FF → #4B64BF) ---------- */
+const routeRenderer = L.svg({ pane: "routePane", padding: 0.5 }).addTo(map);
+const routeDefs = svgEl("defs");
+routeRenderer._container.insertBefore(routeDefs, routeRenderer._container.firstChild);
+const routeGradients = new Map(); // gradientId -> { el, from, to }
+const ROUTE_STOPS = [
+  ["0%", "#02EEFF"],
+  ["50%", "#7FA0FF"],
+  ["100%", "#4B64BF"],
+];
+
+function placeRouteGradient(entry) {
+  const p1 = map.latLngToLayerPoint(entry.from);
+  const p2 = map.latLngToLayerPoint(entry.to);
+  entry.el.setAttribute("x1", p1.x);
+  entry.el.setAttribute("y1", p1.y);
+  entry.el.setAttribute("x2", p2.x);
+  entry.el.setAttribute("y2", p2.y);
+}
+
+function upsertRouteGradient(id, from, to) {
+  let entry = routeGradients.get(id);
+  if (!entry) {
+    const el = svgEl("linearGradient", { id, gradientUnits: "userSpaceOnUse" });
+    for (const [offset, color] of ROUTE_STOPS) el.appendChild(svgEl("stop", { offset, "stop-color": color }));
+    routeDefs.appendChild(el);
+    entry = { el };
+    routeGradients.set(id, entry);
+  }
+  entry.from = from;
+  entry.to = to;
+  placeRouteGradient(entry);
+}
+
+function pruneRouteGradients(liveIds) {
+  for (const [id, entry] of routeGradients.entries()) {
+    if (!liveIds.has(id)) {
+      entry.el.remove();
+      routeGradients.delete(id);
+    }
+  }
+}
+
+// Layer-point coordinates change on zoom; re-anchor every gradient so it stays aligned with its route.
+map.on("zoomend viewreset", () => routeGradients.forEach(placeRouteGradient));
+
+/* ---------- Soft pulse glow under CRITICAL camps / SOS sites ---------- */
+const glowMarkers = new Map(); // key -> marker (persistent, so the CSS pulse never restarts)
+const glowIcon = L.divIcon({
+  className: "",
+  html: `<div class="crit-glow"><span class="core"></span><span class="ring"></span><span class="ring r2"></span></div>`,
+  iconSize: [96, 96],
+  iconAnchor: [48, 48],
+});
+
+function renderCriticalGlows(world, nodeById) {
+  const campById = new Map(world.camps.map((c) => [c.id, c]));
+  const spots = new Map();
+  for (const o of world.orders || []) {
+    if (o.medical_urgency !== "critical" || o.status === "delivered" || o.status === "rejected") continue;
+    const camp = o.camp_id ? campById.get(o.camp_id) : null;
+    if (camp) {
+      spots.set(`camp:${camp.id}`, [camp.lat, camp.lng]);
+    } else if (nodeById.has(o.target_node)) {
+      const n = nodeById.get(o.target_node);
+      spots.set(`node:${n.id}`, [n.lat, n.lng]);
+    }
+  }
+  for (const [key, latlng] of spots.entries()) {
+    if (!glowMarkers.has(key)) {
+      const m = L.marker(latlng, { icon: glowIcon, pane: "glowPane", interactive: false, keyboard: false });
+      m.addTo(layers.glows);
+      glowMarkers.set(key, m);
+    }
+  }
+  for (const [key, marker] of glowMarkers.entries()) {
+    if (!spots.has(key)) {
+      layers.glows.removeLayer(marker);
+      glowMarkers.delete(key);
+    }
+  }
+}
 
 const vehicleMarkers = new Map();
 let currentWorld = null;
 let sseSource = null;
+let lastFeedSig = "";
+let lastOrdersSig = "";
 
 const AGENT_COLORS = {
   CoordinatorAgent: "#22C55E",
@@ -65,7 +280,7 @@ function renderMap(world) {
       ],
       edge.blocked
         ? { color: "#EF4444", weight: 3.5, dashArray: "6 6", opacity: 0.95 }
-        : { color: "#334155", weight: 2, opacity: 0.65 }
+        : { color: "#3A4A5C", weight: 1.5, opacity: 0.75 }
     );
     poly.bindPopup(
       `<strong>${esc(edge.name)}</strong><br/>Distance: ${edge.distance_km} km<br/>Type: ${
@@ -137,9 +352,19 @@ function renderMap(world) {
     marker.addTo(layers.camps);
   });
 
-  // Vehicles + active routes
+  // Vehicles + active routes (offset slightly when sharing exact coordinates with warehouses/other idle trucks)
   layers.routes.clearLayers();
   const seenVeh = new Set();
+  const liveGradientIds = new Set();
+  const occupiedSpots = new Map();
+  for (const w of world.warehouses) {
+    occupiedSpots.set(`${w.lat.toFixed(4)},${w.lng.toFixed(4)}`, 1);
+  }
+  for (const c of world.camps) {
+    const key = `${c.lat.toFixed(4)},${c.lng.toFixed(4)}`;
+    occupiedSpots.set(key, (occupiedSpots.get(key) || 0) + 1);
+  }
+
   world.vehicles.forEach((v, idx) => {
     seenVeh.add(v.id);
     const label = `V${idx + 1}`;
@@ -148,14 +373,27 @@ function renderMap(world) {
     const tooltipText = v.phase ? `${v.name} — ${v.phase}` : `${v.name} (${v.status})`;
     const popupHtml = `<strong>${esc(v.name)}</strong><br/>Capacity: ${v.capacity} units<br/>Status: ${esc(v.status)}${phaseLine}<br/>Node: ${esc(v.current_node)}`;
 
+    let displayLat = v.lat;
+    let displayLng = v.lng;
+    if (v.status !== "en_route") {
+      const spotKey = `${v.lat.toFixed(4)},${v.lng.toFixed(4)}`;
+      const count = occupiedSpots.get(spotKey) || 0;
+      occupiedSpots.set(spotKey, count + 1);
+      if (count > 0) {
+        const angle = (count * 2.1);
+        displayLat = v.lat + Math.sin(angle) * 0.0026;
+        displayLng = v.lng + Math.cos(angle) * 0.0026;
+      }
+    }
+
     if (vehicleMarkers.has(v.id)) {
       const m = vehicleMarkers.get(v.id);
-      m.setLatLng([v.lat, v.lng]);
+      m.setLatLng([displayLat, displayLng]);
       m.setIcon(icon);
       m.setPopupContent(popupHtml);
       m.setTooltipContent(tooltipText);
     } else {
-      const m = L.marker([v.lat, v.lng], { icon, zIndexOffset: 300 }).addTo(layers.vehicles);
+      const m = L.marker([displayLat, displayLng], { icon, zIndexOffset: 300 }).addTo(layers.vehicles);
       m.bindPopup(popupHtml);
       m.bindTooltip(tooltipText, { direction: "top" });
       vehicleMarkers.set(v.id, m);
@@ -165,14 +403,24 @@ function renderMap(world) {
       const idxSeg = Math.min(v.route_segment_index || 0, v.route_coords.length - 1);
       const remainingCoords = [[v.lat, v.lng], ...v.route_coords.slice(idxSeg + 1)];
       if (remainingCoords.length >= 2) {
-        L.polyline(remainingCoords, {
-          color: "#3B82F6",
-          weight: 3.5,
-          opacity: 0.9,
-        }).addTo(layers.routes);
+        const gid = `rg-${String(v.id).replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+        upsertRouteGradient(gid, remainingCoords[0], remainingCoords[remainingCoords.length - 1]);
+        liveGradientIds.add(gid);
+        const routeStyle = {
+          renderer: routeRenderer,
+          color: `url(#${gid})`,
+          lineCap: "round",
+          lineJoin: "round",
+          interactive: false,
+        };
+        // Soft halo + thin core line
+        L.polyline(remainingCoords, { ...routeStyle, weight: 7, opacity: 0.14 }).addTo(layers.routes);
+        L.polyline(remainingCoords, { ...routeStyle, weight: 2.25, opacity: 1 }).addTo(layers.routes);
       }
     }
   });
+  pruneRouteGradients(liveGradientIds);
+  renderCriticalGlows(world, nodeById);
 
   for (const [vid, marker] of vehicleMarkers.entries()) {
     if (!seenVeh.has(vid)) {
@@ -243,8 +491,11 @@ function openWhyModal(orderId) {
 
 function renderSidebar(world) {
   const feedEl = document.getElementById("agent-feed");
-  if (world.events && world.events.length > 0) {
-    feedEl.innerHTML = world.events
+  const events = world.events || [];
+  const feedSig = events.map((e) => e.id).join(",");
+  if (events.length > 0 && feedSig !== lastFeedSig) {
+    lastFeedSig = feedSig;
+    feedEl.innerHTML = events
       .map((ev) => {
         const time = new Date(ev.timestamp).toLocaleTimeString([], {
           hour: "2-digit",
@@ -271,6 +522,20 @@ function renderSidebar(world) {
   const ordersCountEl = document.getElementById("orders-count");
   const ordersListEl = document.getElementById("orders-list");
   const orders = world.orders || [];
+
+  const ordersSig = orders.length
+    ? orders
+        .map(
+          (o) =>
+            `${o.id}:${o.status}:${o.approval_status}:${o.delivery_phase}:${o.assigned_vehicle_id}:${o.proposed_vehicle_id}:${o.proposed_warehouse_id}:${o.reroute_count}:${o.items.water + o.items.food + o.items.medicine + o.items.blankets}`
+        )
+        .join("|")
+    : `camps:${world.camps.map((c) => `${c.id}:${c.needs.water + c.needs.food + c.needs.medicine + c.needs.blankets}`).join("|")}`;
+
+  if (ordersSig === lastOrdersSig) {
+    return;
+  }
+  lastOrdersSig = ordersSig;
 
   if (orders.length === 0) {
     ordersCountEl.textContent = `${world.camps.length} camps`;
@@ -380,7 +645,7 @@ function renderSidebar(world) {
   ordersListEl.querySelectorAll("[data-accept-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.getAttribute("data-accept-id");
-      const res = await fetch(`/api/orders/${encodeURIComponent(id)}/accept`, { method: "POST" });
+      const res = await fetch(api(`/api/orders/${encodeURIComponent(id)}/accept`), { method: "POST" });
       if (res.ok) {
         const data = await res.json();
         if (data.world) applyWorld(data.world);
@@ -390,7 +655,7 @@ function renderSidebar(world) {
   ordersListEl.querySelectorAll("[data-reject-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const id = btn.getAttribute("data-reject-id");
-      const res = await fetch(`/api/orders/${encodeURIComponent(id)}/reject`, { method: "POST" });
+      const res = await fetch(api(`/api/orders/${encodeURIComponent(id)}/reject`), { method: "POST" });
       if (res.ok) {
         const data = await res.json();
         if (data.world) applyWorld(data.world);
@@ -406,14 +671,14 @@ function applyWorld(world) {
 }
 
 async function fetchWorld() {
-  const res = await fetch("/api/world");
+  const res = await fetch(api("/api/world"));
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   applyWorld(await res.json());
 }
 
 function connectStream() {
   if (sseSource) sseSource.close();
-  sseSource = new EventSource("/api/stream");
+  sseSource = new EventSource(api("/api/stream"));
   sseSource.onopen = () => {
     document.getElementById("sse-status").textContent = "LIVE";
   };
@@ -430,7 +695,7 @@ function connectStream() {
 }
 
 document.getElementById("btn-seed-orders").addEventListener("click", async () => {
-  const res = await fetch("/api/orders/seed", { method: "POST" });
+  const res = await fetch(api("/api/orders/seed"), { method: "POST" });
   if (res.ok) {
     const data = await res.json();
     if (data.world) applyWorld(data.world);
@@ -442,7 +707,7 @@ document.getElementById("btn-dispatch").addEventListener("click", async () => {
   btn.disabled = true;
   btn.textContent = "Coordinating...";
   try {
-    const res = await fetch("/api/coordinator/run", { method: "POST" });
+    const res = await fetch(api("/api/coordinator/run"), { method: "POST" });
     if (res.ok) {
       const data = await res.json();
       if (data.world) applyWorld(data.world);
@@ -457,7 +722,7 @@ document.getElementById("btn-trigger-flood").addEventListener("click", async () 
   const btn = document.getElementById("btn-trigger-flood");
   btn.disabled = true;
   try {
-    const res = await fetch("/api/triggers/flood", { method: "POST" });
+    const res = await fetch(api("/api/triggers/flood"), { method: "POST" });
     if (res.ok) {
       const data = await res.json();
       if (data.world) applyWorld(data.world);
@@ -471,7 +736,7 @@ document.getElementById("btn-collapse-bridge").addEventListener("click", async (
   const btn = document.getElementById("btn-collapse-bridge");
   btn.disabled = true;
   try {
-    const res = await fetch("/api/triggers/collapse-bridge", { method: "POST" });
+    const res = await fetch(api("/api/triggers/collapse-bridge"), { method: "POST" });
     if (res.ok) {
       const data = await res.json();
       if (data.world) applyWorld(data.world);
@@ -482,8 +747,14 @@ document.getElementById("btn-collapse-bridge").addEventListener("click", async (
 });
 
 document.getElementById("btn-reset").addEventListener("click", async () => {
-  const res = await fetch("/api/reset", { method: "POST" });
-  if (res.ok) applyWorld(await res.json());
+  const res = await fetch(api("/api/reset"), { method: "POST" });
+  if (res.ok) {
+    const data = await res.json();
+    applyWorld(data);
+    if (!data.weather || !data.weather.fetched_at || data.weather.unavailable) {
+      syncWeatherFromBrowser();
+    }
+  }
 });
 
 async function syncWeatherFromBrowser() {
@@ -497,7 +768,7 @@ async function syncWeatherFromBrowser() {
     if (omRes.ok) {
       const omData = await omRes.json();
       const cur = omData.current || {};
-      const reportRes = await fetch("/api/weather/check", {
+      const reportRes = await fetch(api("/api/weather/check"), {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -519,7 +790,7 @@ async function syncWeatherFromBrowser() {
   }
 
   try {
-    const res = await fetch("/api/weather/check", { method: "POST" });
+    const res = await fetch(api("/api/weather/check"), { method: "POST" });
     if (res.ok) {
       const data = await res.json();
       if (data.world) applyWorld(data.world);
@@ -540,7 +811,7 @@ document.getElementById("weather-pill").addEventListener("click", () => {
 });
 
 async function setDispatchMode(autoMode) {
-  const res = await fetch("/api/settings/mode", {
+  const res = await fetch(api("/api/settings/mode"), {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ auto_mode: autoMode }),
@@ -573,7 +844,7 @@ sosForm.addEventListener("submit", async (e) => {
   btn.disabled = true;
   btn.textContent = "Parsing...";
   try {
-    const res = await fetch("/api/sos", {
+    const res = await fetch(api("/api/sos"), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ message }),
@@ -606,9 +877,18 @@ document.getElementById("why-modal").addEventListener("click", (e) => {
   }
 });
 
-fetchWorld()
-  .then(() => {
+// Render's free tier sleeps; keep retrying until the backend wakes instead of leaving a blank map.
+async function boot(attempt = 1) {
+  const statusEl = document.getElementById("sse-status");
+  try {
+    await fetchWorld();
     connectStream();
     syncWeatherFromBrowser();
-  })
-  .catch((err) => console.error("Failed to load world:", err));
+  } catch (err) {
+    console.warn(`Backend not reachable yet (attempt ${attempt}):`, err);
+    statusEl.textContent = "WAKING BACKEND…";
+    setTimeout(() => boot(attempt + 1), Math.min(2000 * attempt, 8000));
+  }
+}
+
+boot();

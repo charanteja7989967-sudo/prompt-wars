@@ -22,6 +22,40 @@ def _is_rate_limit_error(exc: Exception) -> bool:
     return "429" in msg or "RESOURCE_EXHAUSTED" in msg or "QUOTA" in msg
 
 
+_HARD_FAILURE_MARKERS = (
+    "API_KEY_INVALID",
+    "API KEY NOT VALID",
+    "API KEY EXPIRED",
+    "PERMISSION_DENIED",
+    "UNAUTHENTICATED",
+    "NOT_FOUND",
+    " 401",
+    " 403",
+)
+
+
+def _is_hard_failure(exc: Exception) -> bool:
+    """True only for errors that mean Gemini is really unusable (bad key, no access, unknown model).
+
+    Timeouts, 5xx/overloaded, network blips and malformed JSON are transient: they fall back to the
+    rule-based plan for that one call but keep the cached "Gemini" status, so the header never flaps.
+    """
+    msg = f" {exc}".upper()
+    return any(marker in msg for marker in _HARD_FAILURE_MARKERS)
+
+
+def _gemini_failure_message(agent_name: str, exc: Exception) -> str:
+    global _RATE_LIMIT_COOLDOWN_UNTIL
+    if _is_rate_limit_error(exc):
+        _RATE_LIMIT_COOLDOWN_UNTIL = time.monotonic() + 20.0
+        return "Gemini busy, using rule-based plan."
+    if _is_hard_failure(exc):
+        world.set_gemini_status(False)
+        return "Gemini unavailable, using rule-based plan."
+    logger.info("%s transient Gemini error kept cached status: %s", agent_name, exc)
+    return "Gemini hiccup, using rule-based plan for this step."
+
+
 def verify_gemini_key() -> bool:
     """Verify GEMINI_API_KEY from .env at server startup and update WorldState status."""
     api_key = get_gemini_api_key()
@@ -46,8 +80,12 @@ def verify_gemini_key() -> bool:
         return False
     except Exception as exc:  # noqa: BLE001
         logger.warning("Gemini startup check failed: %s", exc)
-        world.set_gemini_status(False, "Gemini unavailable, using rule-based plan.")
-        return False
+        if _is_hard_failure(exc):
+            world.set_gemini_status(False, "Gemini unavailable, using rule-based plan.")
+            return False
+        # Transient startup blip (cold network, 5xx): keep the cached status; the next call re-confirms it.
+        world.set_gemini_status(True)
+        return True
 
 
 def run_gemini_json_call(
@@ -125,12 +163,7 @@ def run_gemini_json_call(
         return None, False
     except Exception as exc:  # noqa: BLE001
         logger.warning("%s Gemini JSON call failed: %s", agent_name, exc)
-        if _is_rate_limit_error(exc):
-            _RATE_LIMIT_COOLDOWN_UNTIL = time.monotonic() + 20.0
-            msg = "Gemini busy, using rule-based plan."
-        else:
-            world.set_gemini_status(False)
-            msg = "Gemini unavailable, using rule-based plan."
+        msg = _gemini_failure_message(agent_name, exc)
         world.add_event(
             agent=agent_name,
             action="gemini_fallback",
@@ -246,12 +279,7 @@ def run_gemini_tool_agent(
         return "", [], False
     except Exception as exc:  # noqa: BLE001
         logger.warning("%s Gemini tool loop failed: %s", agent_name, exc)
-        if _is_rate_limit_error(exc):
-            _RATE_LIMIT_COOLDOWN_UNTIL = time.monotonic() + 20.0
-            msg = "Gemini busy, using rule-based plan."
-        else:
-            world.set_gemini_status(False)
-            msg = "Gemini unavailable, using rule-based plan."
+        msg = _gemini_failure_message(agent_name, exc)
         world.add_event(
             agent=agent_name,
             action="gemini_fallback",

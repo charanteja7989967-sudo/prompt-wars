@@ -291,7 +291,64 @@ body {
 #map {
   width: 100%;
   height: 100%;
-  background: var(--bg);
+  background: #1E1F21;
+}
+
+/* Sci-fi layer: rotating rings (SVG overlay), critical pulse glow, gradient routes */
+.scifi-rings {
+  pointer-events: none;
+  overflow: visible;
+}
+
+.crit-glow {
+  position: relative;
+  width: 96px;
+  height: 96px;
+  pointer-events: none;
+}
+
+.crit-glow .core,
+.crit-glow .ring {
+  position: absolute;
+  border-radius: 50%;
+}
+
+.crit-glow .core {
+  inset: 18px;
+  background: radial-gradient(
+    circle,
+    rgba(239, 68, 68, 0.55) 0%,
+    rgba(239, 68, 68, 0.22) 38%,
+    rgba(239, 68, 68, 0) 70%
+  );
+  animation: crit-breathe 2.4s ease-in-out infinite;
+}
+
+.crit-glow .ring {
+  inset: 34px;
+  border: 1.5px solid rgba(239, 68, 68, 0.75);
+  animation: crit-ring 2.4s ease-out infinite;
+}
+
+.crit-glow .ring.r2 {
+  animation-delay: 1.2s;
+}
+
+@keyframes crit-breathe {
+  0%, 100% { transform: scale(0.82); opacity: 0.6; }
+  50% { transform: scale(1.12); opacity: 1; }
+}
+
+@keyframes crit-ring {
+  0% { transform: scale(0.45); opacity: 0.9; }
+  100% { transform: scale(1.9); opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crit-glow .core,
+  .crit-glow .ring {
+    animation: none;
+  }
 }
 
 /* 10. Collapsible Floating Map Legend */
@@ -366,6 +423,10 @@ body {
 .dot.camp { background: var(--warn); }
 .dot.vehicle { background: var(--info); }
 .dot.hazard { background: rgba(239, 68, 68, 0.45); border: 1px solid var(--danger); }
+.dot.critical-glow {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.25), 0 0 8px 2px rgba(239, 68, 68, 0.55);
+}
 
 .line {
   width: 14px;
@@ -373,8 +434,8 @@ body {
   display: inline-block;
   flex-shrink: 0;
 }
-.line.open-road { background: #475569; }
-.line.active-route { background: var(--info); }
+.line.open-road { background: #3A4A5C; }
+.line.active-route { background: linear-gradient(90deg, #02EEFF, #7FA0FF, #4B64BF); }
 .line.blocked-road { border-top: 2px dashed var(--danger); height: 0; }
 
 /* Right Panel */

@@ -7,6 +7,7 @@ from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
 
 from fastapi import Body, FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -25,7 +26,7 @@ from backend.agents.hazard_agent import (
     trigger_flood_hazard,
 )
 from backend.agents.intake_agent import process_sos_message
-from backend.config import FRONTEND_DIR, PORT, SIM_TICK_SECONDS, reload_env
+from backend.config import CORS_ALLOW_ORIGINS, FRONTEND_DIR, PORT, SIM_TICK_SECONDS, reload_env
 from backend.models import (
     BridgeCollapseRequest,
     FloodTriggerRequest,
@@ -122,7 +123,15 @@ async def lifespan(_app: FastAPI):
                 pass
 
 
-app = FastAPI(title="ReliefSwarm", version="0.4.0", lifespan=lifespan)
+app = FastAPI(title="ReliefSwarm", version="0.5.0", lifespan=lifespan)
+
+# Lets the static frontend on Vercel call this API (incl. the CORS preflight that used to 405).
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=CORS_ALLOW_ORIGINS,
+    allow_methods=["GET", "POST", "OPTIONS"],
+    allow_headers=["*"],
+)
 
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
@@ -257,8 +266,9 @@ async def submit_sos(req: SOSSubmitRequest) -> dict:
     return {"sos": res, "world": world.snapshot()}
 
 
-@app.post("/api/weather/check")
+@app.api_route("/api/weather/check", methods=["GET", "POST"])
 async def check_weather(report: Optional[WeatherReportRequest] = Body(default=None)) -> dict:
+    """POST a browser Open-Meteo reading, or GET/POST with no body to have the backend fetch it."""
     if report is not None:
         weather = build_weather_status(
             temperature_c=report.temperature_c,

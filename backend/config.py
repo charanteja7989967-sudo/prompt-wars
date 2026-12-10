@@ -35,6 +35,12 @@ def get_gemini_model() -> str:
 GEMINI_MODEL: str = get_gemini_model()
 PORT: int = int(os.getenv("PORT", "8080"))
 
+# Origins allowed to call the API cross-origin (e.g. the Vercel-hosted frontend).
+# Comma-separated list; "*" allows any origin (no cookies are used, so this is safe).
+CORS_ALLOW_ORIGINS: list[str] = [
+    o.strip() for o in os.getenv("CORS_ALLOW_ORIGINS", "*").split(",") if o.strip()
+] or ["*"]
+
 # Simulation timing
 SIM_TICK_SECONDS: float = 0.25
 VEHICLE_SPEED_KMH: float = 42.0

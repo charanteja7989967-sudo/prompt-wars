@@ -696,7 +696,8 @@ def run_coordinator_cycle(max_dispatches: int = 8) -> List[Dict[str, Any]]:
     previews = _preview_cycle_candidates(ordered_pending)
     feasible_previews = [p for p in previews if p.get("feasible")]
     if not feasible_previews:
-        return []
+        propose_plans_for_pending_orders()
+        return preempt_results
 
     # ONE Gemini call for the entire cycle: rank all feasible orders and write all Why? reasons
     gemini_reasons: Dict[str, str] = {}

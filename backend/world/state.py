@@ -98,10 +98,12 @@ class WorldState:
         return order
 
     def set_gemini_status(self, working: bool, detail: Optional[str] = None) -> None:
+        """Update the cached Gemini status; only bumps state_version when the value actually changes."""
         with self._lock:
-            self.gemini_working = working
-            self.gemini_status_label = "Gemini" if working else "Fallback"
-            self.state_version += 1
+            if self.gemini_working != working:
+                self.gemini_working = working
+                self.gemini_status_label = "Gemini" if working else "Fallback"
+                self.state_version += 1
         if detail:
             self.add_event(
                 agent="System",

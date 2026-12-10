@@ -1,0 +1,8 @@
+# Vercel only hosts the static frontend; the FastAPI backend runs on Render.
+backend/
+data/
+requirements.txt
+render.yaml
+.python-version
+.env
+.env.*
