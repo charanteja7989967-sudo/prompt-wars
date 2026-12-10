@@ -4,6 +4,12 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ReliefSwarm — Bengaluru Multi-Agent Disaster Relief</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap"
+    rel="stylesheet"
+  />
   <link
     rel="stylesheet"
     href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
@@ -13,101 +19,119 @@
 </head>
 <body>
   <div class="app-shell">
+    <!-- 4. Single-row Header -->
     <header class="topbar">
       <div class="brand">
-        <div class="brand-pulse"></div>
-        <div>
-          <h1>ReliefSwarm</h1>
-          <span class="subtitle">Bengaluru Multi-Agent Disaster Coordination</span>
-        </div>
+        <h1>ReliefSwarm</h1>
+        <span id="llm-dot" class="llm-dot" title="LLM status: Checking"></span>
       </div>
 
-      <div class="metrics-bar" id="metrics-bar">
-        <div class="metric-pill"><span class="label">Nodes</span><strong id="m-nodes">0</strong></div>
-        <div class="metric-pill"><span class="label">Warehouses</span><strong id="m-warehouses">0</strong></div>
-        <div class="metric-pill"><span class="label">Camps</span><strong id="m-camps">0</strong></div>
-        <div class="metric-pill"><span class="label">Vehicles</span><strong id="m-vehicles">0</strong></div>
-        <div class="metric-pill"><span class="label">Blocked</span><strong id="m-blocked">0</strong></div>
-        <div class="metric-pill" id="gemini-pill">
-          <span class="label">LLM</span>
-          <strong id="m-gemini">Checking</strong>
-        </div>
-        <button class="metric-pill weather-pill clickable" id="weather-pill" title="Click to refresh live Open-Meteo Bengaluru rainfall">
-          <span class="label">Bengaluru Rain</span>
-          <strong id="m-weather">Loading...</strong>
+      <div class="mode-switch" role="group" aria-label="Dispatch mode">
+        <button id="mode-auto" class="mode-btn active" data-mode="auto">Auto</button>
+        <button id="mode-approve" class="mode-btn" data-mode="approve">Approve</button>
+      </div>
+
+      <div class="header-right">
+        <span id="m-stats" class="header-stats">0 nodes · 0 warehouses · 0 camps · 0 trucks · 0 blocked</span>
+        <span class="header-sep">·</span>
+        <button id="weather-pill" class="weather-link" title="Click to refresh live Open-Meteo Bengaluru rainfall">
+          <span id="m-weather">Weather unavailable</span>
         </button>
-      </div>
-
-      <div class="actions-bar">
-        <div class="mode-switch" role="group" aria-label="Dispatch mode">
-          <button id="mode-auto" class="mode-btn active" data-mode="auto">Auto</button>
-          <button id="mode-approve" class="mode-btn" data-mode="approve">Approve</button>
-        </div>
-        <button id="btn-seed-orders" class="btn btn-ghost" title="Queue orders from the 8 relief camps">Queue Camps</button>
-        <button id="btn-dispatch" class="btn btn-emerald" title="Run Coordinator Agent to prioritize and dispatch vehicles">Dispatch Relief</button>
-        <button id="btn-trigger-flood" class="btn btn-warning" title="Create a flood hazard zone and block roads inside it">Trigger flood</button>
-        <button id="btn-collapse-bridge" class="btn btn-danger" title="Collapse an active bridge/road segment">Collapse bridge</button>
-        <button id="btn-reset" class="btn btn-ghost" title="Reset world to Bengaluru seed state">Reset World</button>
       </div>
     </header>
 
-    <section class="subbar">
+    <!-- 5. Action Row -->
+    <div class="action-row">
+      <div class="action-buttons">
+        <button id="btn-dispatch" class="btn btn-primary-green" title="Run Coordinator Agent to prioritize and dispatch vehicles">Dispatch Relief</button>
+        <button id="btn-seed-orders" class="btn btn-ghost" title="Queue orders from the 8 relief camps">Queue Camps</button>
+        <button id="btn-trigger-flood" class="btn btn-ghost" title="Create a flood hazard zone and block roads inside it">Trigger flood</button>
+        <button id="btn-collapse-bridge" class="btn btn-ghost" title="Collapse an active bridge/road segment">Collapse bridge</button>
+      </div>
+      <button id="btn-reset" class="btn-link-reset" title="Reset world to Bengaluru seed state">Reset World</button>
+    </div>
+
+    <!-- 6. SOS Strip -->
+    <section class="sos-strip">
       <form id="sos-form" class="sos-bar">
-        <span class="sos-label">SOS Intake</span>
-        <input
+        <textarea
           id="sos-input"
-          type="text"
-          placeholder="Type SOS in Kannada, Hindi, Tamil, English or mixed (e.g. 'Bellandur 80 people trapped, urgent insulin & water')"
-          autocomplete="off"
-        />
-        <button id="btn-send-sos" type="submit" class="btn btn-primary">Send SOS</button>
+          rows="1"
+          placeholder="Paste SOS in Kannada, Hindi, Tamil, English, or mixed (e.g. 'Bellandur 80 people trapped, urgent insulin & water')"
+        ></textarea>
+        <button id="btn-send-sos" type="submit" class="btn btn-ghost">Send SOS</button>
         <div class="sos-samples">
           <button type="button" class="sample-chip" data-sos="ಬೆಳ್ಳಂದೂರು ಕ್ಯಾಂಪ್ ನಲ್ಲಿ 95 ಜನ ಸಿಲುಕಿದ್ದಾರೆ, ತುರ್ತು ಔಷಧಿ ಮತ್ತು ನೀರು ಬೇಕು">Kannada</button>
           <button type="button" class="sample-chip" data-sos="कोरमंगला में बाढ़ से 70 लोग फंसे हैं, गंभीर चोटें हैं, तुरंत दवा और खाना चाहिए">Hindi</button>
           <button type="button" class="sample-chip" data-sos="Indiranagar near metro 60 people stranded, urgent water food & 25 medicine kits">Mixed EN</button>
         </div>
       </form>
-
-      <div class="impact-row" aria-label="Impact counters">
-        <div class="impact-card"><span class="label">People served</span><strong id="imp-people">0</strong></div>
-        <div class="impact-card"><span class="label">Delivered</span><strong id="imp-delivered">0</strong></div>
-        <div class="impact-card"><span class="label">In transit</span><strong id="imp-transit">0</strong></div>
-        <div class="impact-card"><span class="label">Rerouted</span><strong id="imp-rerouted">0</strong></div>
-      </div>
     </section>
 
     <main class="workspace">
       <section class="map-section">
         <div id="map"></div>
-        <div class="map-legend">
-          <div class="legend-title">Bengaluru Grid Legend</div>
-          <div class="legend-item"><span class="dot warehouse"></span> Warehouse (3)</div>
-          <div class="legend-item"><span class="dot camp"></span> Relief Camp (8)</div>
-          <div class="legend-item"><span class="dot vehicle"></span> Vehicle (6)</div>
-          <div class="legend-item"><span class="line open-road"></span> Open Road</div>
-          <div class="legend-item"><span class="line active-route"></span> Active Route</div>
-          <div class="legend-item"><span class="line blocked-road"></span> Blocked Road</div>
-          <div class="legend-item"><span class="dot hazard"></span> Hazard Zone</div>
+
+        <!-- 10. Collapsible Floating Map Legend -->
+        <div class="map-legend" tabindex="0" aria-label="Map legend">
+          <div class="legend-trigger">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
+              <polyline points="2 17 12 22 22 17"></polyline>
+              <polyline points="2 12 12 17 22 12"></polyline>
+            </svg>
+            <span class="legend-title">Legend</span>
+          </div>
+          <div class="legend-content">
+            <div class="legend-item"><span class="dot warehouse"></span> Warehouse (3)</div>
+            <div class="legend-item"><span class="dot camp"></span> Relief Camp (8)</div>
+            <div class="legend-item"><span class="dot vehicle"></span> Vehicle (6)</div>
+            <div class="legend-item"><span class="line open-road"></span> Open Road</div>
+            <div class="legend-item"><span class="line active-route"></span> Active Route</div>
+            <div class="legend-item"><span class="line blocked-road"></span> Blocked Road</div>
+            <div class="legend-item"><span class="dot hazard"></span> Hazard Zone</div>
+          </div>
         </div>
       </section>
 
       <aside class="sidebar">
+        <!-- 7. 2x2 Impact Counters above right panel -->
+        <section class="impact-grid" aria-label="Impact counters">
+          <div class="impact-tile">
+            <strong id="imp-people" class="impact-num">0</strong>
+            <span class="impact-label">People served</span>
+          </div>
+          <div class="impact-tile">
+            <strong id="imp-delivered" class="impact-num">0</strong>
+            <span class="impact-label">Delivered</span>
+          </div>
+          <div class="impact-tile">
+            <strong id="imp-transit" class="impact-num">0</strong>
+            <span class="impact-label">In transit</span>
+          </div>
+          <div class="impact-tile">
+            <strong id="imp-rerouted" class="impact-num">0</strong>
+            <span class="impact-label">Rerouted</span>
+          </div>
+        </section>
+
+        <!-- 8. Right Panel: ACTIVE ORDERS + AGENT FEED -->
         <section class="panel" id="orders-panel">
           <div class="panel-header">
-            <h2>Orders &amp; Assignments</h2>
-            <span class="badge" id="orders-count">0 orders</span>
+            <h2>Active Orders</h2>
+            <span class="panel-meta" id="orders-count">0 orders</span>
           </div>
           <div class="panel-body" id="orders-list">
             <div class="empty-state">
-              Click <strong>Dispatch Relief</strong> or send an <strong>SOS</strong> to coordinate agents.
+              Click Dispatch Relief or send an SOS to coordinate agents.
             </div>
           </div>
         </section>
 
         <section class="panel" id="feed-panel">
           <div class="panel-header">
-            <h2>Live Agent Feed</h2>
-            <span class="badge badge-live" id="sse-status">LIVE</span>
+            <h2>Agent Feed</h2>
+            <span class="panel-meta" id="sse-status">LIVE</span>
           </div>
           <div class="panel-body feed-list" id="agent-feed"></div>
         </section>

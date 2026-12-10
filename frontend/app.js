@@ -1,7 +1,7 @@
 const map = L.map("map", { zoomControl: true }).setView([12.9716, 77.5946], 12);
 
-L.tileLayer("https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  attribution: "&copy; OpenStreetMap contributors",
+L.tileLayer("https://basemaps.cartocdn.com/dark_nolabels/{z}/{x}/{y}.png", {
+  attribution: "© OpenStreetMap contributors, © CARTO",
   maxZoom: 18,
 }).addTo(map);
 
@@ -19,6 +19,16 @@ const vehicleMarkers = new Map();
 let currentWorld = null;
 let sseSource = null;
 
+const AGENT_COLORS = {
+  CoordinatorAgent: "#22C55E",
+  HazardAgent: "#EF4444",
+  RouteAgent: "#3B82F6",
+  IntakeAgent: "#F59E0B",
+  InventoryAgent: "#10B981",
+  FleetAgent: "#A855F7",
+  System: "#8B9199",
+};
+
 function esc(str) {
   return String(str ?? "")
     .replace(/&/g, "&amp;")
@@ -31,8 +41,8 @@ function makeDivIcon(cls, text) {
   return L.divIcon({
     className: "",
     html: `<div class="marker-badge ${cls}">${esc(text)}</div>`,
-    iconSize: [26, 26],
-    iconAnchor: [13, 13],
+    iconSize: [24, 24],
+    iconAnchor: [12, 12],
   });
 }
 
@@ -54,8 +64,8 @@ function renderMap(world) {
         [b.lat, b.lng],
       ],
       edge.blocked
-        ? { color: "#ef4444", weight: 4, dashArray: "6 6", opacity: 0.95 }
-        : { color: "#64748b", weight: 2.5, opacity: 0.55 }
+        ? { color: "#EF4444", weight: 3.5, dashArray: "6 6", opacity: 0.95 }
+        : { color: "#334155", weight: 2, opacity: 0.65 }
     );
     poly.bindPopup(
       `<strong>${esc(edge.name)}</strong><br/>Distance: ${edge.distance_km} km<br/>Type: ${
@@ -69,9 +79,9 @@ function renderMap(world) {
   layers.nodes.clearLayers();
   for (const node of world.nodes) {
     L.circleMarker([node.lat, node.lng], {
-      radius: 3.5,
-      color: "#94a3b8",
-      fillColor: "#cbd5e1",
+      radius: 3,
+      color: "#475569",
+      fillColor: "#8B9199",
       fillOpacity: 0.7,
       weight: 1,
     })
@@ -84,10 +94,10 @@ function renderMap(world) {
   for (const h of world.hazards || []) {
     L.circle([h.lat, h.lng], {
       radius: h.radius_m,
-      color: "#ef4444",
-      fillColor: "#ef4444",
-      fillOpacity: 0.2,
-      weight: 2,
+      color: "#EF4444",
+      fillColor: "#EF4444",
+      fillOpacity: 0.18,
+      weight: 1.5,
     })
       .bindPopup(`<strong>${esc(h.name)}</strong><br/>${esc(h.description)}`)
       .addTo(layers.hazards);
@@ -156,8 +166,8 @@ function renderMap(world) {
       const remainingCoords = [[v.lat, v.lng], ...v.route_coords.slice(idxSeg + 1)];
       if (remainingCoords.length >= 2) {
         L.polyline(remainingCoords, {
-          color: "#38bdf8",
-          weight: 4.5,
+          color: "#3B82F6",
+          weight: 3.5,
           opacity: 0.9,
         }).addTo(layers.routes);
       }
@@ -171,26 +181,24 @@ function renderMap(world) {
     }
   }
 
-  document.getElementById("m-nodes").textContent = world.nodes.length;
-  document.getElementById("m-warehouses").textContent = world.warehouses.length;
-  document.getElementById("m-camps").textContent = world.camps.length;
-  const enRoute = world.vehicles.filter((v) => v.status === "en_route").length;
-  document.getElementById("m-vehicles").textContent = `${enRoute}/${world.vehicles.length} active`;
-  document.getElementById("m-blocked").textContent = blockedCount;
+  // Header plain-text stats & LLM status dot
+  const statsText = `${world.nodes.length} nodes · ${world.warehouses.length} warehouses · ${world.camps.length} camps · ${world.vehicles.length} trucks · ${blockedCount} blocked`;
+  document.getElementById("m-stats").textContent = statsText;
 
-  const geminiEl = document.getElementById("m-gemini");
-  geminiEl.textContent = world.gemini_configured ? "Gemini" : "Fallback";
-  geminiEl.style.color = world.gemini_configured ? "#10b981" : "#f59e0b";
+  const llmDot = document.getElementById("llm-dot");
+  llmDot.classList.toggle("ok", Boolean(world.gemini_configured));
+  llmDot.classList.toggle("err", !world.gemini_configured);
+  llmDot.title = world.gemini_configured ? "LLM: Gemini connected" : "LLM: Rule-based fallback";
 
   if (world.weather && world.weather.fetched_at) {
     const rain = Number(world.weather.rain_mm ?? world.weather.precipitation_mm ?? 0).toFixed(1);
     const temp = world.weather.temperature_c !== null ? ` · ${world.weather.temperature_c}°C` : "";
-    document.getElementById("m-weather").textContent = `${rain} mm${temp}`;
+    document.getElementById("m-weather").textContent = `${rain} mm rain${temp}`;
   } else {
     document.getElementById("m-weather").textContent = "Weather unavailable";
   }
 
-  // Impact counters
+  // Impact 2x2 tiles
   const imp = world.impact || {};
   document.getElementById("imp-people").textContent = imp.people_served ?? 0;
   document.getElementById("imp-delivered").textContent = imp.delivered ?? 0;
@@ -217,17 +225,17 @@ function openWhyModal(orderId) {
 
   document.getElementById("why-body").innerHTML = `
     <div class="why-reason">${esc(order.coordinator_reason || "Pending coordinator assignment.")}</div>
-    <p style="margin-bottom: 10px; color: #94a3b8; font-size: 0.8rem;">
-      <strong>Priority:</strong> ${esc(order.medical_urgency.toUpperCase())} ·
-      <strong>People:</strong> ${order.people} ·
-      <strong>Warehouse:</strong> ${esc(wh ? wh.name : order.assigned_warehouse_id || "—")} ·
-      <strong>Vehicle:</strong> ${esc(veh ? veh.name : order.assigned_vehicle_id || "—")} ·
-      <strong>Distance:</strong> ${order.route_distance_km || 0} km
-      ${order.delivery_phase ? `· <strong>Phase:</strong> ${esc(order.delivery_phase)}` : ""}
-      ${order.reroute_count ? `· <strong>Reroutes:</strong> ${order.reroute_count}` : ""}
+    <p style="margin-bottom: 10px; color: #8B9199; font-size: 12px;">
+      Priority: ${esc(order.medical_urgency.toUpperCase())} ·
+      People: ${order.people} ·
+      Warehouse: ${esc(wh ? wh.name : order.assigned_warehouse_id || "—")} ·
+      Vehicle: ${esc(veh ? veh.name : order.assigned_vehicle_id || "—")} ·
+      Distance: ${order.route_distance_km || 0} km
+      ${order.delivery_phase ? `· Phase: ${esc(order.delivery_phase)}` : ""}
+      ${order.reroute_count ? `· Reroutes: ${order.reroute_count}` : ""}
     </p>
-    ${order.raw_sos ? `<p style="margin-bottom: 10px; font-size: 0.78rem; color: #f9a8d4;"><strong>Original SOS:</strong> ${esc(order.raw_sos)}</p>` : ""}
-    <h4 style="font-size: 0.8rem; text-transform: uppercase; color: #cbd5e1; margin-bottom: 6px;">Multi-Agent Trace</h4>
+    ${order.raw_sos ? `<p style="margin-bottom: 10px; font-size: 12px; color: #F59E0B;">Original SOS: ${esc(order.raw_sos)}</p>` : ""}
+    <h4 style="font-size: 11px; text-transform: uppercase; color: #8B9199; margin-bottom: 6px; letter-spacing: 0.06em;">Multi-Agent Trace</h4>
     ${traceHtml}
   `;
   document.getElementById("why-modal").classList.remove("hidden");
@@ -243,14 +251,17 @@ function renderSidebar(world) {
           minute: "2-digit",
           second: "2-digit",
         });
-        const geminiBadge = ev.used_gemini ? `<span class="gemini-tag">Gemini</span>` : "";
+        const dotColor = AGENT_COLORS[ev.agent] || "#8B9199";
         return `
-          <div class="feed-item ${esc(ev.level)}">
-            <div class="feed-meta">
-              <span><span class="feed-agent">${esc(ev.agent)}</span> · ${esc(ev.action)}${geminiBadge}</span>
-              <span>${esc(time)}</span>
+          <div class="feed-entry">
+            <div class="feed-head">
+              <span class="feed-agent-wrap">
+                <span class="agent-dot" style="background: ${esc(dotColor)};"></span>
+                <span class="feed-agent-name">${esc(ev.agent)}</span>
+              </span>
+              <span class="feed-time">${esc(time)}</span>
             </div>
-            <div>${esc(ev.detail)}</div>
+            <div class="feed-msg">${esc(ev.detail)}</div>
           </div>
         `;
       })
@@ -266,12 +277,12 @@ function renderSidebar(world) {
     ordersListEl.innerHTML = world.camps
       .map(
         (c) => `
-        <div class="feed-item">
-          <div class="feed-meta">
-            <span class="feed-agent">${esc(c.name)}</span>
-            <span>${c.people} people</span>
+        <div class="row-item">
+          <div class="row-top">
+            <span class="row-title">${esc(c.name)}</span>
+            <span class="mono-count">${c.people} people</span>
           </div>
-          <div>Needs: ${c.needs.water} water, ${c.needs.food} food, ${c.needs.medicine} med, ${c.needs.blankets} blankets</div>
+          <div class="row-muted">W:${c.needs.water} · F:${c.needs.food} · M:${c.needs.medicine} · B:${c.needs.blankets}</div>
         </div>`
       )
       .join("");
@@ -295,7 +306,6 @@ function renderSidebar(world) {
   ordersListEl.innerHTML = sorted
     .map((o) => {
       const items = o.items;
-      const total = items.water + items.food + items.medicine + items.blankets;
       const itemParts = [
         items.water > 0 ? `W:${items.water}` : "",
         items.food > 0 ? `F:${items.food}` : "",
@@ -304,10 +314,10 @@ function renderSidebar(world) {
       ].filter(Boolean);
       const whName = whMap.get(o.assigned_warehouse_id) || "Unassigned";
       const vehName = vehMap.get(o.assigned_vehicle_id) || "Waiting vehicle";
-      const sosBadge = o.source === "sos_intake" ? `<span class="pill pill-sos">From SOS</span>` : "";
+      const sosBadge = o.source === "sos_intake" ? `<span class="tag tag-sos">From SOS</span>` : "";
       const phaseBadge =
         o.status === "in_transit" && o.delivery_phase
-          ? `<span class="pill pill-phase">${esc(o.delivery_phase)}</span>`
+          ? `<span class="tag tag-phase">${esc(o.delivery_phase)}</span>`
           : "";
 
       let proposedHtml = "";
@@ -316,8 +326,11 @@ function renderSidebar(world) {
           const pVeh = vehObjMap.get(o.proposed_vehicle_id);
           const pWh = whMap.get(o.proposed_warehouse_id) || o.proposed_warehouse_id;
           const pVehLabel = pVeh ? `${pVeh.name} (cap ${pVeh.capacity})` : o.proposed_vehicle_id;
-          const pDist = o.proposed_distance_km !== null && o.proposed_distance_km !== undefined ? `${o.proposed_distance_km} km` : "—";
-          proposedHtml = `<div class="proposed-plan">Proposed: <strong>${esc(pVehLabel)}</strong> · ${esc(pWh)} · ${esc(pDist)}</div>`;
+          const pDist =
+            o.proposed_distance_km !== null && o.proposed_distance_km !== undefined
+              ? `${o.proposed_distance_km} km`
+              : "—";
+          proposedHtml = `<div class="proposed-plan">Proposed: ${esc(pVehLabel)} · ${esc(pWh)} · ${esc(pDist)}</div>`;
         } else {
           proposedHtml = `<div class="proposed-plan">Proposed: Waiting for next available vehicle</div>`;
         }
@@ -325,36 +338,33 @@ function renderSidebar(world) {
 
       const approvalBtns =
         o.status === "pending" && o.approval_status === "pending_approval"
-          ? `<span class="approval-actions">
-               <button class="btn-accept" data-accept-id="${esc(o.id)}">Accept</button>
-               <button class="btn-reject" data-reject-id="${esc(o.id)}">Reject</button>
-             </span>`
+          ? `<button class="btn-inline accept" data-accept-id="${esc(o.id)}">Accept</button>
+             <button class="btn-inline reject" data-reject-id="${esc(o.id)}">Reject</button>`
           : "";
       const whyBtn =
         o.coordinator_reason || (o.agent_trace && o.agent_trace.length)
-          ? `<button class="btn-why" data-why-id="${esc(o.id)}">Why?</button>`
+          ? `<button class="btn-inline" data-why-id="${esc(o.id)}">Why?</button>`
           : "";
 
       return `
-        <div class="order-card">
-          <div class="order-top">
-            <span class="order-title">${esc(o.location_name)}</span>
-            <span style="display:flex; gap:4px; align-items:center; flex-wrap:wrap;">
-              ${sosBadge}
-              ${phaseBadge}
-              <span class="pill pill-${esc(o.medical_urgency)}">${esc(o.medical_urgency)}</span>
-            </span>
+        <div class="row-item">
+          <div class="row-top">
+            <span class="row-title">${esc(o.location_name)}</span>
+            <span class="mono-count">${o.people} people</span>
           </div>
-          <div style="color: #94a3b8;">
-            ${o.people} people · ${total} units (${itemParts.join(" ")})
+          <div class="row-muted">${itemParts.join(" · ")}</div>
+          <div class="row-tags">
+            <span class="tag tag-${esc(o.medical_urgency)}">${esc(o.medical_urgency)}</span>
+            ${sosBadge}
+            ${phaseBadge}
           </div>
           ${proposedHtml}
-          <div class="order-footer">
+          <div class="row-footer">
             <span>
               <span class="status-${esc(o.status)}">${esc(o.status.replace("_", " ").toUpperCase())}</span>
               · ${esc(vehName)} · ${esc(whName)}
             </span>
-            <span style="display:flex; gap:6px; align-items:center;">
+            <span class="row-actions">
               ${approvalBtns}
               ${whyBtn}
             </span>
@@ -544,11 +554,20 @@ async function setDispatchMode(autoMode) {
 document.getElementById("mode-auto").addEventListener("click", () => setDispatchMode(true));
 document.getElementById("mode-approve").addEventListener("click", () => setDispatchMode(false));
 
-document.getElementById("sos-form").addEventListener("submit", async (e) => {
+const sosForm = document.getElementById("sos-form");
+const sosInput = document.getElementById("sos-input");
+
+sosInput.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey) {
+    e.preventDefault();
+    sosForm.requestSubmit();
+  }
+});
+
+sosForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const input = document.getElementById("sos-input");
   const btn = document.getElementById("btn-send-sos");
-  const message = input.value.trim();
+  const message = sosInput.value.trim();
   if (!message) return;
 
   btn.disabled = true;
@@ -561,7 +580,7 @@ document.getElementById("sos-form").addEventListener("submit", async (e) => {
     });
     if (res.ok) {
       const data = await res.json();
-      input.value = "";
+      sosInput.value = "";
       if (data.world) applyWorld(data.world);
     }
   } finally {
@@ -572,8 +591,8 @@ document.getElementById("sos-form").addEventListener("submit", async (e) => {
 
 document.querySelectorAll(".sample-chip").forEach((chip) => {
   chip.addEventListener("click", () => {
-    document.getElementById("sos-input").value = chip.getAttribute("data-sos") || "";
-    document.getElementById("sos-input").focus();
+    sosInput.value = chip.getAttribute("data-sos") || "";
+    sosInput.focus();
   });
 });
 
