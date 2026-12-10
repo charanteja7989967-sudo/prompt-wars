@@ -1,0 +1,188 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from enum import Enum
+from typing import Dict, List, Optional
+from pydantic import BaseModel, Field
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class ItemBundle(BaseModel):
+    water: int = 0
+    food: int = 0
+    medicine: int = 0
+    blankets: int = 0
+
+    def total_units(self) -> int:
+        return self.water + self.food + self.medicine + self.blankets
+
+    def to_dict(self) -> Dict[str, int]:
+        return {
+            "water": self.water,
+            "food": self.food,
+            "medicine": self.medicine,
+            "blankets": self.blankets,
+        }
+
+
+class RoadNode(BaseModel):
+    id: str
+    name: str
+    lat: float
+    lng: float
+
+
+class RoadEdge(BaseModel):
+    id: str
+    from_node: str = Field(alias="from")
+    to_node: str = Field(alias="to")
+    name: str
+    distance_km: float
+    is_bridge: bool = False
+    blocked: bool = False
+    blocked_reason: Optional[str] = None
+
+    model_config = {"populate_by_name": True}
+
+
+class Warehouse(BaseModel):
+    id: str
+    name: str
+    node_id: str
+    lat: float
+    lng: float
+    stock: ItemBundle
+    reserved: ItemBundle = Field(default_factory=ItemBundle)
+
+
+class VehicleStatus(str, Enum):
+    IDLE = "idle"
+    EN_ROUTE = "en_route"
+    DELIVERED = "delivered"
+    BLOCKED = "blocked"
+    REJECTED = "rejected"
+
+
+class Vehicle(BaseModel):
+    id: str
+    name: str
+    lat: float
+    lng: float
+    current_node: str
+    capacity: int
+    status: VehicleStatus = VehicleStatus.IDLE
+    assigned_order_id: Optional[str] = None
+    pickup_node: Optional[str] = None
+    phase: str = ""
+    route_nodes: List[str] = Field(default_factory=list)
+    route_coords: List[List[float]] = Field(default_factory=list)
+    route_segment_index: int = 0
+    segment_progress: float = 0.0
+    total_distance_km: float = 0.0
+
+
+class Camp(BaseModel):
+    id: str
+    name: str
+    node_id: str
+    lat: float
+    lng: float
+    people: int
+    needs: ItemBundle
+
+
+class MedicalUrgency(str, Enum):
+    CRITICAL = "critical"
+    HIGH = "high"
+    MEDIUM = "medium"
+    LOW = "low"
+
+
+class OrderStatus(str, Enum):
+    PENDING = "pending"
+    ASSIGNED = "assigned"
+    IN_TRANSIT = "in_transit"
+    DELIVERED = "delivered"
+    BLOCKED = "blocked"
+    REJECTED = "rejected"
+
+
+class ReliefOrder(BaseModel):
+    id: str
+    camp_id: Optional[str] = None
+    location_name: str
+    target_node: str
+    items: ItemBundle
+    people: int
+    medical_urgency: MedicalUrgency = MedicalUrgency.MEDIUM
+    source: str = "camp_seed"
+    raw_sos: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now_iso)
+    status: OrderStatus = OrderStatus.PENDING
+    assigned_warehouse_id: Optional[str] = None
+    assigned_vehicle_id: Optional[str] = None
+    route_nodes: List[str] = Field(default_factory=list)
+    route_distance_km: float = 0.0
+    coordinator_reason: Optional[str] = None
+    agent_trace: List[str] = Field(default_factory=list)
+    reroute_count: int = 0
+    delivery_phase: str = ""
+    approval_status: str = "approved"  # pending_approval | approved | rejected
+
+
+class HazardZone(BaseModel):
+    id: str
+    type: str  # "flood", "bridge_collapse", "weather"
+    name: str
+    lat: float
+    lng: float
+    radius_m: float
+    description: str
+    blocked_edges: List[str] = Field(default_factory=list)
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class AgentEvent(BaseModel):
+    id: str
+    timestamp: str = Field(default_factory=utc_now_iso)
+    agent: str
+    action: str
+    detail: str
+    level: str = "info"  # info, warning, danger, success
+    used_gemini: bool = False
+    order_id: Optional[str] = None
+
+
+class WeatherStatus(BaseModel):
+    location: str = "Bengaluru"
+    lat: float = 12.9716
+    lng: float = 77.5946
+    temperature_c: Optional[float] = None
+    precipitation_mm: Optional[float] = None
+    rain_mm: Optional[float] = None
+    wind_speed_kmh: Optional[float] = None
+    weather_code: Optional[int] = None
+    summary: str = "Not yet fetched"
+    fetched_at: Optional[str] = None
+
+
+class SOSSubmitRequest(BaseModel):
+    message: str
+
+
+class FloodTriggerRequest(BaseModel):
+    area: Optional[str] = None
+    lat: Optional[float] = None
+    lng: Optional[float] = None
+    radius_m: float = 2200.0
+
+
+class BridgeCollapseRequest(BaseModel):
+    edge_id: Optional[str] = None
+
+
+class ModeToggleRequest(BaseModel):
+    auto_mode: bool

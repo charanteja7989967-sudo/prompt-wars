@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ReliefSwarm — Bengaluru Multi-Agent Disaster Relief</title>
+  <link
+    rel="stylesheet"
+    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    crossorigin=""
+  />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-pulse"></div>
+        <div>
+          <h1>ReliefSwarm</h1>
+          <span class="subtitle">Bengaluru Multi-Agent Disaster Coordination</span>
+        </div>
+      </div>
+
+      <div class="metrics-bar" id="metrics-bar">
+        <div class="metric-pill"><span class="label">Nodes</span><strong id="m-nodes">0</strong></div>
+        <div class="metric-pill"><span class="label">Warehouses</span><strong id="m-warehouses">0</strong></div>
+        <div class="metric-pill"><span class="label">Camps</span><strong id="m-camps">0</strong></div>
+        <div class="metric-pill"><span class="label">Vehicles</span><strong id="m-vehicles">0</strong></div>
+        <div class="metric-pill"><span class="label">Blocked</span><strong id="m-blocked">0</strong></div>
+        <div class="metric-pill" id="gemini-pill">
+          <span class="label">LLM</span>
+          <strong id="m-gemini">Checking</strong>
+        </div>
+        <button class="metric-pill weather-pill clickable" id="weather-pill" title="Click to refresh live Open-Meteo Bengaluru rainfall">
+          <span class="label">Bengaluru Rain</span>
+          <strong id="m-weather">Loading...</strong>
+        </button>
+      </div>
+
+      <div class="actions-bar">
+        <div class="mode-switch" role="group" aria-label="Dispatch mode">
+          <button id="mode-auto" class="mode-btn active" data-mode="auto">Auto</button>
+          <button id="mode-approve" class="mode-btn" data-mode="approve">Approve</button>
+        </div>
+        <button id="btn-seed-orders" class="btn btn-ghost" title="Queue orders from the 8 relief camps">Queue Camps</button>
+        <button id="btn-dispatch" class="btn btn-emerald" title="Run Coordinator Agent to prioritize and dispatch vehicles">Dispatch Relief</button>
+        <button id="btn-trigger-flood" class="btn btn-warning" title="Create a flood hazard zone and block roads inside it">Trigger flood</button>
+        <button id="btn-collapse-bridge" class="btn btn-danger" title="Collapse an active bridge/road segment">Collapse bridge</button>
+        <button id="btn-reset" class="btn btn-ghost" title="Reset world to Bengaluru seed state">Reset World</button>
+      </div>
+    </header>
+
+    <section class="subbar">
+      <form id="sos-form" class="sos-bar">
+        <span class="sos-label">SOS Intake</span>
+        <input
+          id="sos-input"
+          type="text"
+          placeholder="Type SOS in Kannada, Hindi, Tamil, English or mixed (e.g. 'Bellandur 80 people trapped, urgent insulin & water')"
+          autocomplete="off"
+        />
+        <button id="btn-send-sos" type="submit" class="btn btn-primary">Send SOS</button>
+        <div class="sos-samples">
+          <button type="button" class="sample-chip" data-sos="ಬೆಳ್ಳಂದೂರು ಕ್ಯಾಂಪ್ ನಲ್ಲಿ 95 ಜನ ಸಿಲುಕಿದ್ದಾರೆ, ತುರ್ತು ಔಷಧಿ ಮತ್ತು ನೀರು ಬೇಕು">Kannada</button>
+          <button type="button" class="sample-chip" data-sos="कोरमंगला में बाढ़ से 70 लोग फंसे हैं, गंभीर चोटें हैं, तुरंत दवा और खाना चाहिए">Hindi</button>
+          <button type="button" class="sample-chip" data-sos="Indiranagar near metro 60 people stranded, urgent water food & 25 medicine kits">Mixed EN</button>
+        </div>
+      </form>
+
+      <div class="impact-row" aria-label="Impact counters">
+        <div class="impact-card"><span class="label">People served</span><strong id="imp-people">0</strong></div>
+        <div class="impact-card"><span class="label">Delivered</span><strong id="imp-delivered">0</strong></div>
+        <div class="impact-card"><span class="label">In transit</span><strong id="imp-transit">0</strong></div>
+        <div class="impact-card"><span class="label">Rerouted</span><strong id="imp-rerouted">0</strong></div>
+      </div>
+    </section>
+
+    <main class="workspace">
+      <section class="map-section">
+        <div id="map"></div>
+        <div class="map-legend">
+          <div class="legend-title">Bengaluru Grid Legend</div>
+          <div class="legend-item"><span class="dot warehouse"></span> Warehouse (3)</div>
+          <div class="legend-item"><span class="dot camp"></span> Relief Camp (8)</div>
+          <div class="legend-item"><span class="dot vehicle"></span> Vehicle (6)</div>
+          <div class="legend-item"><span class="line open-road"></span> Open Road</div>
+          <div class="legend-item"><span class="line active-route"></span> Active Route</div>
+          <div class="legend-item"><span class="line blocked-road"></span> Blocked Road</div>
+          <div class="legend-item"><span class="dot hazard"></span> Hazard Zone</div>
+        </div>
+      </section>
+
+      <aside class="sidebar">
+        <section class="panel" id="orders-panel">
+          <div class="panel-header">
+            <h2>Orders &amp; Assignments</h2>
+            <span class="badge" id="orders-count">0 orders</span>
+          </div>
+          <div class="panel-body" id="orders-list">
+            <div class="empty-state">
+              Click <strong>Dispatch Relief</strong> or send an <strong>SOS</strong> to coordinate agents.
+            </div>
+          </div>
+        </section>
+
+        <section class="panel" id="feed-panel">
+          <div class="panel-header">
+            <h2>Live Agent Feed</h2>
+            <span class="badge badge-live" id="sse-status">LIVE</span>
+          </div>
+          <div class="panel-body feed-list" id="agent-feed"></div>
+        </section>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Why? Reasoning Modal -->
+  <div id="why-modal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="why-title">Coordinator Decision — Why?</h3>
+        <button id="why-close" class="btn-icon" aria-label="Close">&times;</button>
+      </div>
+      <div class="modal-body" id="why-body"></div>
+    </div>
+  </div>
+
+  <script
+    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
+    crossorigin=""
+  ></script>
+  <script src="/static/app.js"></script>
+</body>
+</html>

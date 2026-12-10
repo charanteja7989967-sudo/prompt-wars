@@ -1,0 +1,249 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from contextlib import asynccontextmanager
+from typing import AsyncGenerator, Optional
+
+from fastapi import Body, FastAPI, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+
+from backend.agents.base import verify_gemini_key
+from backend.agents.coordinator_agent import run_coordinator_cycle
+from backend.agents.hazard_agent import (
+    check_live_weather_and_assess,
+    trigger_bridge_collapse,
+    trigger_flood_hazard,
+)
+from backend.agents.intake_agent import process_sos_message
+from backend.config import FRONTEND_DIR, SIM_TICK_SECONDS, reload_env
+from backend.models import (
+    BridgeCollapseRequest,
+    FloodTriggerRequest,
+    ModeToggleRequest,
+    OrderStatus,
+    SOSSubmitRequest,
+    VehicleStatus,
+)
+from backend.world.state import world
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("reliefswarm")
+
+_dispatch_lock = asyncio.Lock()
+_coordinator_wakeup = asyncio.Event()
+
+
+async def _simulation_loop() -> None:
+    while True:
+        await asyncio.sleep(SIM_TICK_SECONDS)
+        _changed, completed = world.tick_vehicles(SIM_TICK_SECONDS)
+        if completed > 0:
+            _coordinator_wakeup.set()
+
+
+async def _auto_coordinator_loop() -> None:
+    """Automatically run the Coordinator loop when approved pending orders and idle vehicles exist."""
+    while True:
+        try:
+            await asyncio.wait_for(_coordinator_wakeup.wait(), timeout=3.5)
+        except asyncio.TimeoutError:
+            pass
+        _coordinator_wakeup.clear()
+
+        if _dispatch_lock.locked():
+            continue
+
+        with world._lock:
+            has_approved_pending = any(
+                o.status in (OrderStatus.PENDING, OrderStatus.BLOCKED)
+                and o.approval_status == "approved"
+                for o in world.orders.values()
+            )
+            has_idle = any(v.status == VehicleStatus.IDLE for v in world.vehicles.values())
+
+        if has_approved_pending and has_idle:
+            async with _dispatch_lock:
+                await asyncio.to_thread(run_coordinator_cycle)
+
+
+async def _weather_poll_loop() -> None:
+    """Refresh live Open-Meteo Bengaluru rainfall on startup and every 5 minutes."""
+    while True:
+        try:
+            await check_live_weather_and_assess()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Open-Meteo weather fetch failed: %s", exc)
+        await asyncio.sleep(300)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    reload_env()
+    await asyncio.to_thread(verify_gemini_key)
+    sim_task = asyncio.create_task(_simulation_loop())
+    coord_task = asyncio.create_task(_auto_coordinator_loop())
+    weather_task = asyncio.create_task(_weather_poll_loop())
+    try:
+        yield
+    finally:
+        for t in (sim_task, coord_task, weather_task):
+            t.cancel()
+            try:
+                await t
+            except asyncio.CancelledError:
+                pass
+
+
+app = FastAPI(title="ReliefSwarm", version="0.4.0", lifespan=lifespan)
+
+app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+@app.get("/")
+async def serve_index() -> FileResponse:
+    return FileResponse(FRONTEND_DIR / "index.html")
+
+
+@app.get("/api/health")
+async def health() -> dict:
+    return {
+        "status": "ok",
+        "city": world.city,
+        "nodes": len(world.nodes),
+        "state_version": world.state_version,
+        "gemini_status": world.gemini_status_label,
+        "auto_mode": world.auto_mode,
+    }
+
+
+@app.get("/api/world")
+async def get_world() -> dict:
+    return world.snapshot()
+
+
+@app.get("/api/stream")
+async def stream_world() -> StreamingResponse:
+    async def event_generator() -> AsyncGenerator[str, None]:
+        last_version = -1
+        keepalive_ticks = 0
+        while True:
+            cur_version = world.state_version
+            if cur_version != last_version:
+                last_version = cur_version
+                keepalive_ticks = 0
+                payload = json.dumps(world.snapshot())
+                yield f"data: {payload}\n\n"
+            else:
+                keepalive_ticks += 1
+                if keepalive_ticks >= 40:
+                    keepalive_ticks = 0
+                    yield ": keepalive\n\n"
+            await asyncio.sleep(0.25)
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/api/reset")
+async def reset_world() -> dict:
+    world.load_seed()
+    try:
+        await check_live_weather_and_assess()
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Weather refresh after reset failed: %s", exc)
+    return world.snapshot()
+
+
+@app.post("/api/orders/seed")
+async def seed_orders() -> dict:
+    created = world.seed_camp_orders()
+    if created and world.auto_mode:
+        _coordinator_wakeup.set()
+    return {"created": len(created), "world": world.snapshot()}
+
+
+@app.post("/api/coordinator/run")
+async def run_coordinator() -> dict:
+    if _dispatch_lock.locked():
+        return {"busy": True, "dispatched": []}
+    async with _dispatch_lock:
+        if not any(
+            o.status in (OrderStatus.PENDING, OrderStatus.BLOCKED)
+            for o in world.orders.values()
+        ):
+            world.seed_camp_orders()
+        results = await asyncio.to_thread(run_coordinator_cycle)
+        return {"dispatched": results, "world": world.snapshot()}
+
+
+@app.post("/api/settings/mode")
+async def set_mode(req: ModeToggleRequest) -> dict:
+    world.set_auto_mode(req.auto_mode)
+    if req.auto_mode:
+        _coordinator_wakeup.set()
+    return {"auto_mode": world.auto_mode, "world": world.snapshot()}
+
+
+@app.post("/api/orders/{order_id}/accept")
+async def accept_order(order_id: str) -> dict:
+    order = world.accept_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found or already closed")
+    _coordinator_wakeup.set()
+    return {"accepted": True, "order_id": order.id, "world": world.snapshot()}
+
+
+@app.post("/api/orders/{order_id}/reject")
+async def reject_order(order_id: str) -> dict:
+    order = world.reject_order(order_id)
+    if not order:
+        raise HTTPException(status_code=404, detail="Order not found or already in transit/delivered")
+    return {"rejected": True, "order_id": order.id, "world": world.snapshot()}
+
+
+@app.post("/api/sos")
+async def submit_sos(req: SOSSubmitRequest) -> dict:
+    res = await asyncio.to_thread(process_sos_message, req.message)
+    if not res.get("created"):
+        raise HTTPException(status_code=400, detail=res.get("error", "Invalid SOS message"))
+    if world.auto_mode:
+        _coordinator_wakeup.set()
+    return {"sos": res, "world": world.snapshot()}
+
+
+@app.post("/api/weather/check")
+async def check_weather() -> dict:
+    try:
+        res = await check_live_weather_and_assess()
+        return {"result": res, "world": world.snapshot()}
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("Manual weather check failed: %s", exc)
+        raise HTTPException(status_code=502, detail="Weather provider unreachable")
+
+
+@app.post("/api/triggers/flood")
+async def api_trigger_flood(req: Optional[FloodTriggerRequest] = Body(default=None)) -> dict:
+    r = req or FloodTriggerRequest()
+    result = await asyncio.to_thread(trigger_flood_hazard, r.area, r.lat, r.lng, r.radius_m)
+    if world.auto_mode:
+        _coordinator_wakeup.set()
+    return {"trigger": result, "world": world.snapshot()}
+
+
+@app.post("/api/triggers/collapse-bridge")
+async def api_collapse_bridge(req: Optional[BridgeCollapseRequest] = Body(default=None)) -> dict:
+    r = req or BridgeCollapseRequest()
+    result = await asyncio.to_thread(trigger_bridge_collapse, r.edge_id)
+    if world.auto_mode:
+        _coordinator_wakeup.set()
+    return {"trigger": result, "world": world.snapshot()}
