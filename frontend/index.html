@@ -1,160 +1,282 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>ReliefSwarm — Bengaluru Multi-Agent Disaster Relief</title>
+  <title>ReliefSwarm</title>
+  <meta name="description" content="Multi-agent disaster relief coordination for Bengaluru: live map, SOS intake, and agent-driven dispatch." />
+  <script>
+    // Apply saved theme/frost before first paint (no flash).
+    (function () {
+      try {
+        var t = localStorage.getItem("rs-theme");
+        if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t);
+        var f = localStorage.getItem("rs-frost");
+        if (f !== null && !isNaN(Number(f))) document.documentElement.style.setProperty("--frost", f);
+      } catch (e) {}
+    })();
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link
-    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&display=swap"
-    rel="stylesheet"
-  />
-  <link
-    rel="stylesheet"
-    href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
-    crossorigin=""
-  />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- 4. Single-row Header -->
+  <!-- Soft blurred backdrop the glass panels sit on -->
+  <div class="backdrop" aria-hidden="true">
+    <span class="blob b1"></span>
+    <span class="blob b2"></span>
+    <span class="blob b3"></span>
+    <span class="blob b4"></span>
+    <span class="streaks"></span>
+  </div>
+
+  <div class="app">
+    <!-- Top bar -->
     <header class="topbar">
       <div class="brand">
-        <h1>ReliefSwarm</h1>
-        <span id="llm-dot" class="llm-dot" title="LLM status: Checking"></span>
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+        </span>
+        <span class="brand-name">ReliefSwarm</span>
+        <span class="llm-chip" title="LLM status">
+          <span id="llm-dot" class="llm-dot" title="LLM status: Checking"></span>
+          <span id="llm-label">Checking</span>
+        </span>
       </div>
 
-      <div class="mode-switch" role="group" aria-label="Dispatch mode">
-        <button id="mode-auto" class="mode-btn active" data-mode="auto">Auto</button>
-        <button id="mode-approve" class="mode-btn" data-mode="approve">Approve</button>
-      </div>
+      <nav class="pill-nav" role="group" aria-label="Dispatch mode">
+        <button id="mode-auto" class="pill-tab active" data-mode="auto">Auto dispatch</button>
+        <button id="mode-approve" class="pill-tab" data-mode="approve">Approve</button>
+      </nav>
 
-      <div class="header-right">
-        <span id="m-stats" class="header-stats">0 nodes · 0 warehouses · 0 camps · 0 trucks · 0 blocked</span>
-        <span class="header-sep">·</span>
-        <button id="weather-pill" class="weather-link" title="Click to refresh live Open-Meteo Bengaluru rainfall">
+      <div class="top-tools">
+        <button id="weather-pill" class="tool-pill weather-pill" title="Refresh live Open-Meteo Bengaluru weather">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="M20 12h2"/><path d="m19.07 4.93-1.41 1.41"/><path d="M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></svg>
           <span id="m-weather">Weather unavailable</span>
+        </button>
+        <label class="tool-pill frost-pill" title="Frost (glass blur)">
+          <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/></svg>
+          <input id="frost-range" type="range" min="0" max="1" step="0.05" value="0.35" aria-label="Frost amount" />
+        </label>
+        <button id="btn-theme" class="tool-round" title="Toggle dark mode" aria-label="Toggle dark mode">
+          <svg class="ico moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <svg class="ico sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
         </button>
       </div>
     </header>
 
-    <!-- 5. Action Row -->
-    <div class="action-row">
-      <div class="action-buttons">
-        <button id="btn-dispatch" class="btn btn-primary-green" title="Run Coordinator Agent to prioritize and dispatch vehicles">Dispatch Relief</button>
-        <button id="btn-seed-orders" class="btn btn-ghost" title="Queue orders from the 8 relief camps">Queue Camps</button>
-        <button id="btn-trigger-flood" class="btn btn-ghost" title="Create a flood hazard zone and block roads inside it">Trigger flood</button>
-        <button id="btn-collapse-bridge" class="btn btn-ghost" title="Collapse an active bridge/road segment">Collapse bridge</button>
+    <!-- Frosted sheet -->
+    <main class="sheet">
+      <div class="sheet-head">
+        <div>
+          <h1>Operations</h1>
+          <p class="sub">Live multi-agent disaster relief across Bengaluru</p>
+        </div>
+        <span id="m-stats" class="stats-chip">0 nodes · 0 warehouses · 0 camps · 0 trucks · 0 blocked</span>
       </div>
-      <button id="btn-reset" class="btn-link-reset" title="Reset world to Bengaluru seed state">Reset World</button>
-    </div>
 
-    <!-- 6. SOS Strip -->
-    <section class="sos-strip">
-      <form id="sos-form" class="sos-bar">
-        <textarea
-          id="sos-input"
-          rows="1"
-          placeholder="Paste SOS in Kannada, Hindi, Tamil, English, or mixed (e.g. 'Bellandur 80 people trapped, urgent insulin & water')"
-        ></textarea>
-        <button id="btn-send-sos" type="submit" class="btn btn-ghost">Send SOS</button>
-        <div class="sos-samples">
-          <button type="button" class="sample-chip" data-sos="ಬೆಳ್ಳಂದೂರು ಕ್ಯಾಂಪ್ ನಲ್ಲಿ 95 ಜನ ಸಿಲುಕಿದ್ದಾರೆ, ತುರ್ತು ಔಷಧಿ ಮತ್ತು ನೀರು ಬೇಕು">Kannada</button>
-          <button type="button" class="sample-chip" data-sos="कोरमंगला में बाढ़ से 70 लोग फंसे हैं, गंभीर चोटें हैं, तुरंत दवा और खाना चाहिए">Hindi</button>
-          <button type="button" class="sample-chip" data-sos="Indiranagar near metro 60 people stranded, urgent water food & 25 medicine kits">Mixed EN</button>
-        </div>
-      </form>
-    </section>
+      <!-- Row 1: map + impact -->
+      <div class="grid-top">
+        <section class="card map-card">
+          <div class="card-head">
+            <div>
+              <h2>Live Map</h2>
+              <p class="card-sub">Trucks, camps, hazards and safe routes</p>
+            </div>
+            <div class="toolbar">
+              <button id="btn-dispatch" class="btn btn-primary" title="Run Coordinator Agent to prioritize and dispatch vehicles">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>
+                <span class="btn-label">Dispatch Relief</span>
+              </button>
+              <button id="btn-seed-orders" class="btn btn-soft" title="Queue orders from the 8 relief camps">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 12H3"/><path d="M16 6H3"/><path d="M16 18H3"/><path d="M18 9v6"/><path d="M21 12h-6"/></svg>
+                <span class="btn-label">Queue Camps</span>
+              </button>
+              <button id="btn-trigger-flood" class="btn btn-soft" title="Create a flood hazard zone and block roads inside it">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/></svg>
+                <span class="btn-label">Flood</span>
+              </button>
+              <button id="btn-collapse-bridge" class="btn btn-soft" title="Collapse an active bridge/road segment">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
+                <span class="btn-label">Collapse bridge</span>
+              </button>
+              <button id="btn-reset" class="btn btn-icon-soft" title="Reset world to Bengaluru seed state" aria-label="Reset world">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+              </button>
+            </div>
+          </div>
 
-    <main class="workspace">
-      <section class="map-section">
-        <div id="map"></div>
+          <div class="map-wrap">
+            <div id="map"></div>
 
-        <!-- 10. Collapsible Floating Map Legend -->
-        <div class="map-legend" tabindex="0" aria-label="Map legend">
-          <div class="legend-trigger">
-            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polygon points="12 2 2 7 12 12 22 7 12 2"></polygon>
-              <polyline points="2 17 12 22 22 17"></polyline>
-              <polyline points="2 12 12 17 22 12"></polyline>
-            </svg>
-            <span class="legend-title">Legend</span>
-          </div>
-          <div class="legend-content">
-            <div class="legend-item"><span class="dot warehouse"></span> Warehouse (3)</div>
-            <div class="legend-item"><span class="dot camp"></span> Relief Camp (8)</div>
-            <div class="legend-item"><span class="dot vehicle"></span> Vehicle (6)</div>
-            <div class="legend-item"><span class="line open-road"></span> Open Road</div>
-            <div class="legend-item"><span class="line active-route"></span> Active Route</div>
-            <div class="legend-item"><span class="line blocked-road"></span> Blocked Road</div>
-            <div class="legend-item"><span class="dot hazard"></span> Hazard Zone</div>
-            <div class="legend-item"><span class="dot critical-glow"></span> Critical Need</div>
-          </div>
-        </div>
-      </section>
-
-      <aside class="sidebar">
-        <!-- 7. 2x2 Impact Counters above right panel -->
-        <section class="impact-grid" aria-label="Impact counters">
-          <div class="impact-tile">
-            <strong id="imp-people" class="impact-num">0</strong>
-            <span class="impact-label">People served</span>
-          </div>
-          <div class="impact-tile">
-            <strong id="imp-delivered" class="impact-num">0</strong>
-            <span class="impact-label">Delivered</span>
-          </div>
-          <div class="impact-tile">
-            <strong id="imp-transit" class="impact-num">0</strong>
-            <span class="impact-label">In transit</span>
-          </div>
-          <div class="impact-tile">
-            <strong id="imp-rerouted" class="impact-num">0</strong>
-            <span class="impact-label">Rerouted</span>
-          </div>
-        </section>
-
-        <!-- 8. Right Panel: ACTIVE ORDERS + AGENT FEED -->
-        <section class="panel" id="orders-panel">
-          <div class="panel-header">
-            <h2>Active Orders</h2>
-            <span class="panel-meta" id="orders-count">0 orders</span>
-          </div>
-          <div class="panel-body" id="orders-list">
-            <div class="empty-state">
-              Click Dispatch Relief or send an SOS to coordinate agents.
+            <div class="map-legend" tabindex="0" aria-label="Map legend">
+              <div class="legend-trigger">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+                <span class="legend-title">Legend</span>
+              </div>
+              <div class="legend-content">
+                <div class="legend-item"><span class="dot warehouse"></span> Warehouse</div>
+                <div class="legend-item"><span class="dot camp"></span> Relief camp</div>
+                <div class="legend-item"><span class="dot vehicle"></span> Vehicle</div>
+                <div class="legend-item"><span class="line open-road"></span> Open road</div>
+                <div class="legend-item"><span class="line active-route"></span> Active route</div>
+                <div class="legend-item"><span class="line blocked-road"></span> Blocked road</div>
+                <div class="legend-item"><span class="dot hazard"></span> Hazard zone</div>
+                <div class="legend-item"><span class="dot critical-glow"></span> Critical need</div>
+              </div>
             </div>
           </div>
         </section>
 
-        <section class="panel" id="feed-panel">
-          <div class="panel-header">
-            <h2>Agent Feed</h2>
-            <span class="panel-meta" id="sse-status">LIVE</span>
+        <aside class="col-right">
+          <section class="card ring-card">
+            <div class="card-head">
+              <div>
+                <h2>People Served</h2>
+                <p class="card-sub">Across all camps and SOS calls</p>
+              </div>
+            </div>
+            <div class="ring-wrap">
+              <svg class="ring" viewBox="0 0 200 200" aria-hidden="true">
+                <defs>
+                  <linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0%" stop-color="#7FA0FF" />
+                    <stop offset="100%" stop-color="#3A57C9" />
+                  </linearGradient>
+                </defs>
+                <circle class="ring-halo" cx="100" cy="100" r="92" />
+                <circle class="ring-track" cx="100" cy="100" r="78" />
+                <circle id="ring-progress" class="ring-progress" cx="100" cy="100" r="78" />
+              </svg>
+              <div class="ring-center">
+                <strong id="imp-people" class="ring-num">0</strong>
+                <span class="ring-label">People</span>
+              </div>
+            </div>
+            <div class="ring-foot">
+              <span class="trend">
+                <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 7 13.5 15.5 8.5 10.5 2 17"/><polyline points="16 7 22 7 22 13"/></svg>
+                <span id="ring-pct">0%</span>
+              </span>
+              <span class="muted" id="ring-goal">of 0 people in need</span>
+            </div>
+          </section>
+
+          <section class="kpi-row" aria-label="Impact counters">
+            <div class="card kpi">
+              <div class="kpi-top">
+                <span class="kpi-label">Delivered</span>
+                <span class="chip-ico ok"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="m9 12 2 2 4-4"/></svg></span>
+              </div>
+              <strong id="imp-delivered" class="kpi-num">0</strong>
+            </div>
+            <div class="card kpi">
+              <div class="kpi-top">
+                <span class="kpi-label">In transit</span>
+                <span class="chip-ico info"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M14 18V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v11a1 1 0 0 0 1 1h2"/><path d="M15 18H9"/><path d="M19 18h2a1 1 0 0 0 1-1v-3.65a1 1 0 0 0-.22-.624l-3.48-4.35A1 1 0 0 0 17.52 8H14"/><circle cx="17" cy="18" r="2"/><circle cx="7" cy="18" r="2"/></svg></span>
+              </div>
+              <strong id="imp-transit" class="kpi-num">0</strong>
+            </div>
+            <div class="card kpi">
+              <div class="kpi-top">
+                <span class="kpi-label">Rerouted</span>
+                <span class="chip-ico warn"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg></span>
+              </div>
+              <strong id="imp-rerouted" class="kpi-num">0</strong>
+            </div>
+          </section>
+        </aside>
+      </div>
+
+      <!-- Row 2: SOS intake -->
+      <section class="card sos-card">
+        <div class="sos-head">
+          <span class="chip-ico danger"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v2"/><path d="M12 13h.01"/></svg></span>
+          <div>
+            <h2>SOS Intake</h2>
+            <p class="card-sub">Any language: Kannada, Hindi, Tamil, English, or mixed</p>
           </div>
-          <div class="panel-body feed-list" id="agent-feed"></div>
+        </div>
+        <form id="sos-form" class="sos-bar">
+          <textarea
+            id="sos-input"
+            rows="1"
+            placeholder="e.g. Bellandur 80 people trapped, urgent insulin &amp; water"
+          ></textarea>
+          <button id="btn-send-sos" type="submit" class="btn btn-primary">
+            <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
+            <span class="btn-label">Send SOS</span>
+          </button>
+          <div class="sos-samples">
+            <span class="muted small">Try:</span>
+            <button type="button" class="sample-chip" data-sos="ಬೆಳ್ಳಂದೂರು ಕ್ಯಾಂಪ್ ನಲ್ಲಿ 95 ಜನ ಸಿಲುಕಿದ್ದಾರೆ, ತುರ್ತು ಔಷಧಿ ಮತ್ತು ನೀರು ಬೇಕು">Kannada</button>
+            <button type="button" class="sample-chip" data-sos="कोरमंगला में बाढ़ से 70 लोग फंसे हैं, गंभीर चोटें हैं, तुरंत दवा और खाना चाहिए">Hindi</button>
+            <button type="button" class="sample-chip" data-sos="Indiranagar near metro 60 people stranded, urgent water food & 25 medicine kits">Mixed EN</button>
+          </div>
+        </form>
+      </section>
+
+      <!-- Row 3: orders · feed · supplies -->
+      <div class="grid-bottom">
+        <section class="card list-card" id="orders-panel">
+          <div class="card-head">
+            <div>
+              <h2>Active Orders</h2>
+              <p class="card-sub">Prioritized by urgency, people, wait time</p>
+            </div>
+            <span class="count-pill" id="orders-count">0 orders</span>
+          </div>
+          <div class="list-body" id="orders-list">
+            <div class="empty-state">Click Dispatch Relief or send an SOS to coordinate agents.</div>
+          </div>
         </section>
-      </aside>
+
+        <section class="card list-card" id="feed-panel">
+          <div class="card-head">
+            <div>
+              <h2>Agent Feed</h2>
+              <p class="card-sub">What each agent decided, in real time</p>
+            </div>
+            <span class="live-pill"><span class="live-dot"></span><span id="sse-status">Connecting</span></span>
+          </div>
+          <div class="list-body feed-list" id="agent-feed"></div>
+        </section>
+
+        <section class="card list-card" id="supplies-panel">
+          <div class="card-head">
+            <div>
+              <h2>Supplies &amp; Fleet</h2>
+              <p class="card-sub">Unreserved stock per warehouse</p>
+            </div>
+            <span class="total-text">Total <strong id="stock-total">0</strong></span>
+          </div>
+          <div class="stock-legend">
+            <span><i class="sw sw-water"></i>Water</span>
+            <span><i class="sw sw-food"></i>Food</span>
+            <span><i class="sw sw-med"></i>Medicine</span>
+            <span><i class="sw sw-blank"></i>Blankets</span>
+          </div>
+          <div class="stock-chart" id="stock-chart"></div>
+          <div class="fleet-list" id="fleet-list"></div>
+        </section>
+      </div>
     </main>
   </div>
 
   <!-- Why? Reasoning Modal -->
-  <div id="why-modal" class="modal hidden" role="dialog" aria-modal="true">
+  <div id="why-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="why-title">
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="why-title">Coordinator Decision — Why?</h3>
-        <button id="why-close" class="btn-icon" aria-label="Close">&times;</button>
+        <button id="why-close" class="tool-round small" aria-label="Close">&times;</button>
       </div>
       <div class="modal-body" id="why-body"></div>
     </div>
   </div>
 
-  <script
-    src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"
-    crossorigin=""
-  ></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
   <script src="/static/config.js"></script>
   <script src="/static/app.js"></script>
 </body>

@@ -8,15 +8,33 @@ const REDUCED_MOTION = window.matchMedia("(prefers-reduced-motion: reduce)").mat
 
 const map = L.map("map", { zoomControl: true, maxZoom: 18 }).setView(BLR_CENTER, 12);
 
-// Esri Dark Gray Canvas: free, no API key.
-L.tileLayer(
-  "https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{z}/{y}/{x}",
-  {
-    attribution: "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ",
-    maxNativeZoom: 16,
-    maxZoom: 18,
-  }
-).addTo(map);
+// Esri Gray Canvas tiles (free, no API key): Light Gray for the light theme, Dark Gray for dark mode.
+const esriCanvas = (shade) =>
+  L.tileLayer(
+    `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_${shade}_Gray_Base/MapServer/tile/{z}/{y}/{x}`,
+    { attribution: "Tiles &copy; Esri &mdash; Esri, DeLorme, NAVTEQ", maxNativeZoom: 16, maxZoom: 18 }
+  );
+const baseLayers = { light: esriCanvas("Light"), dark: esriCanvas("Dark") };
+let activeBaseLayer = null;
+let themeColors = { road: "#8C9BB8", nodeFill: "#A3B1CB", nodeStroke: "#6E7FA0" };
+
+function readThemeColors() {
+  const cs = getComputedStyle(document.documentElement);
+  const v = (name, fallback) => cs.getPropertyValue(name).trim() || fallback;
+  themeColors = {
+    road: v("--road", "#8C9BB8"),
+    nodeFill: v("--node-fill", "#A3B1CB"),
+    nodeStroke: v("--node-stroke", "#6E7FA0"),
+  };
+}
+
+function setBaseLayer(theme) {
+  const next = baseLayers[theme] || baseLayers.light;
+  if (next === activeBaseLayer) return;
+  if (activeBaseLayer) map.removeLayer(activeBaseLayer);
+  next.addTo(map);
+  activeBaseLayer = next;
+}
 
 window.addEventListener("resize", () => map.invalidateSize());
 setTimeout(() => map.invalidateSize(), 150);
@@ -279,8 +297,8 @@ function renderMap(world) {
         [b.lat, b.lng],
       ],
       edge.blocked
-        ? { color: "#EF4444", weight: 3.5, dashArray: "6 6", opacity: 0.95 }
-        : { color: "#3A4A5C", weight: 1.5, opacity: 0.75 }
+        ? { color: "#E5484D", weight: 3.5, dashArray: "6 6", opacity: 0.95 }
+        : { color: themeColors.road, weight: 1.5, opacity: 0.8 }
     );
     poly.bindPopup(
       `<strong>${esc(edge.name)}</strong><br/>Distance: ${edge.distance_km} km<br/>Type: ${
@@ -295,9 +313,9 @@ function renderMap(world) {
   for (const node of world.nodes) {
     L.circleMarker([node.lat, node.lng], {
       radius: 3,
-      color: "#475569",
-      fillColor: "#8B9199",
-      fillOpacity: 0.7,
+      color: themeColors.nodeStroke,
+      fillColor: themeColors.nodeFill,
+      fillOpacity: 0.8,
       weight: 1,
     })
       .bindTooltip(`${node.name} (${node.id})`, { direction: "top" })
@@ -437,6 +455,7 @@ function renderMap(world) {
   llmDot.classList.toggle("ok", Boolean(world.gemini_configured));
   llmDot.classList.toggle("err", !world.gemini_configured);
   llmDot.title = world.gemini_configured ? "LLM: Gemini connected" : "LLM: Rule-based fallback";
+  document.getElementById("llm-label").textContent = world.gemini_configured ? "Gemini" : "Fallback";
 
   if (world.weather && world.weather.fetched_at) {
     const rain = Number(world.weather.rain_mm ?? world.weather.precipitation_mm ?? 0).toFixed(1);
@@ -446,16 +465,91 @@ function renderMap(world) {
     document.getElementById("m-weather").textContent = "Weather unavailable";
   }
 
-  // Impact 2x2 tiles
+  // Impact: people-served ring + KPI tiles
   const imp = world.impact || {};
-  document.getElementById("imp-people").textContent = imp.people_served ?? 0;
+  const served = Number(imp.people_served ?? 0);
+  document.getElementById("imp-people").textContent = served.toLocaleString();
   document.getElementById("imp-delivered").textContent = imp.delivered ?? 0;
   document.getElementById("imp-transit").textContent = imp.in_transit ?? 0;
   document.getElementById("imp-rerouted").textContent = imp.rerouted ?? 0;
+  renderPeopleRing(world, served);
+  renderSupplies(world);
 
   // Mode toggle UI
   document.getElementById("mode-auto").classList.toggle("active", Boolean(world.auto_mode));
   document.getElementById("mode-approve").classList.toggle("active", !world.auto_mode);
+}
+
+const RING_CIRCUMFERENCE = 2 * Math.PI * 78;
+
+function renderPeopleRing(world, served) {
+  // People in need = every camp + each distinct SOS call (split "(Remaining)" orders count once).
+  let total = world.camps.reduce((sum, c) => sum + (c.people || 0), 0);
+  const sosSeen = new Set();
+  for (const o of world.orders || []) {
+    if (o.source !== "sos_intake") continue;
+    const key = o.raw_sos || o.location_name.replace(" (Remaining)", "");
+    if (sosSeen.has(key)) continue;
+    sosSeen.add(key);
+    total += o.people || 0;
+  }
+  const pct = total > 0 ? Math.min(100, (served / total) * 100) : 0;
+  const ringEl = document.getElementById("ring-progress");
+  ringEl.style.strokeDashoffset = String(RING_CIRCUMFERENCE * (1 - pct / 100));
+  ringEl.style.opacity = pct > 0 ? "1" : "0"; // a 0-length round-capped dash would show as a dot
+  document.getElementById("ring-pct").textContent = `${pct.toFixed(pct > 0 && pct < 10 ? 1 : 0)}% reached`;
+  document.getElementById("ring-goal").textContent = `of ${total.toLocaleString()} people in need`;
+}
+
+let lastSuppliesSig = "";
+const STOCK_KEYS = ["water", "food", "medicine", "blankets"];
+const PHASE_LABEL = { idle: "Idle", en_route: "En route", blocked: "Blocked" };
+
+function renderSupplies(world) {
+  const sig =
+    world.warehouses.map((w) => `${w.id}:${STOCK_KEYS.map((k) => w.stock[k] - w.reserved[k]).join(",")}`).join("|") +
+    "#" +
+    world.vehicles.map((v) => `${v.id}:${v.status}:${v.phase}`).join("|");
+  if (sig === lastSuppliesSig) return;
+  lastSuppliesSig = sig;
+
+  const avail = (w, k) => Math.max(0, (w.stock[k] || 0) - (w.reserved[k] || 0));
+  const maxVal = Math.max(1, ...world.warehouses.flatMap((w) => STOCK_KEYS.map((k) => w.stock[k] || 0)));
+  let total = 0;
+
+  document.getElementById("stock-chart").innerHTML = world.warehouses
+    .map((w) => {
+      const bars = STOCK_KEYS.map((k) => {
+        const val = avail(w, k);
+        total += val;
+        const h = Math.max(2, Math.round((val / maxVal) * 100));
+        return `<span class="bar ${k}" style="height:${h}%" title="${esc(w.name)} · ${k}: ${val.toLocaleString()} available"></span>`;
+      }).join("");
+      const short = w.name.split(/\s+/)[0];
+      return `<div class="stock-group"><div class="stock-bars">${bars}</div><div class="stock-name" title="${esc(w.name)}">${esc(short)}</div></div>`;
+    })
+    .join("");
+  document.getElementById("stock-total").textContent = `${total.toLocaleString()} units`;
+
+  document.getElementById("fleet-list").innerHTML = world.vehicles
+    .map((v) => {
+      const status = v.phase || PHASE_LABEL[v.status] || v.status;
+      return `
+        <div class="fleet-item" title="${esc(v.name)} · capacity ${v.capacity}">
+          <span class="fleet-dot ${esc(v.status)}"></span>
+          <span class="fleet-text">
+            <span class="fleet-name">${esc(v.name)}</span>
+            <span class="fleet-status">${esc(status)} · cap ${v.capacity}</span>
+          </span>
+        </div>`;
+    })
+    .join("");
+}
+
+function setButtonLabel(btn, text) {
+  const label = btn.querySelector(".btn-label");
+  if (label) label.textContent = text;
+  else btn.textContent = text;
 }
 
 function openWhyModal(orderId) {
@@ -473,7 +567,7 @@ function openWhyModal(orderId) {
 
   document.getElementById("why-body").innerHTML = `
     <div class="why-reason">${esc(order.coordinator_reason || "Pending coordinator assignment.")}</div>
-    <p style="margin-bottom: 10px; color: #8B9199; font-size: 12px;">
+    <p class="why-meta">
       Priority: ${esc(order.medical_urgency.toUpperCase())} ·
       People: ${order.people} ·
       Warehouse: ${esc(wh ? wh.name : order.assigned_warehouse_id || "—")} ·
@@ -482,11 +576,23 @@ function openWhyModal(orderId) {
       ${order.delivery_phase ? `· Phase: ${esc(order.delivery_phase)}` : ""}
       ${order.reroute_count ? `· Reroutes: ${order.reroute_count}` : ""}
     </p>
-    ${order.raw_sos ? `<p style="margin-bottom: 10px; font-size: 12px; color: #F59E0B;">Original SOS: ${esc(order.raw_sos)}</p>` : ""}
-    <h4 style="font-size: 11px; text-transform: uppercase; color: #8B9199; margin-bottom: 6px; letter-spacing: 0.06em;">Multi-Agent Trace</h4>
+    ${order.raw_sos ? `<p class="why-sos">Original SOS: ${esc(order.raw_sos)}</p>` : ""}
+    <h4 class="why-h4">Multi-Agent Trace</h4>
     ${traceHtml}
   `;
   document.getElementById("why-modal").classList.remove("hidden");
+}
+
+function itemChipsHtml(items) {
+  const parts = [
+    ["Water", items.water],
+    ["Food", items.food],
+    ["Medicine", items.medicine],
+    ["Blankets", items.blankets],
+  ]
+    .filter(([, n]) => n > 0)
+    .map(([label, n]) => `<span class="item-chip">${label} <b>${Number(n).toLocaleString()}</b></span>`);
+  return parts.length ? `<div class="item-chips">${parts.join("")}</div>` : "";
 }
 
 function renderSidebar(world) {
@@ -503,16 +609,18 @@ function renderSidebar(world) {
           second: "2-digit",
         });
         const dotColor = AGENT_COLORS[ev.agent] || "#8B9199";
+        const name = String(ev.agent || "").replace(/Agent$/, "") || "System";
+        const initials = name.slice(0, 2).toUpperCase();
         return `
           <div class="feed-entry">
-            <div class="feed-head">
-              <span class="feed-agent-wrap">
-                <span class="agent-dot" style="background: ${esc(dotColor)};"></span>
-                <span class="feed-agent-name">${esc(ev.agent)}</span>
-              </span>
-              <span class="feed-time">${esc(time)}</span>
+            <span class="agent-avatar" style="--agent: ${esc(dotColor)};">${esc(initials)}</span>
+            <div>
+              <div class="feed-head">
+                <span class="feed-agent-name">${esc(name)}</span>
+                <span class="feed-time">${esc(time)}</span>
+              </div>
+              <div class="feed-msg">${esc(ev.detail)}</div>
             </div>
-            <div class="feed-msg">${esc(ev.detail)}</div>
           </div>
         `;
       })
@@ -542,12 +650,12 @@ function renderSidebar(world) {
     ordersListEl.innerHTML = world.camps
       .map(
         (c) => `
-        <div class="row-item">
-          <div class="row-top">
-            <span class="row-title">${esc(c.name)}</span>
-            <span class="mono-count">${c.people} people</span>
+        <div class="order-item">
+          <div class="order-top">
+            <span class="order-title">${esc(c.name)}</span>
+            <span class="order-people">${c.people} people</span>
           </div>
-          <div class="row-muted">W:${c.needs.water} · F:${c.needs.food} · M:${c.needs.medicine} · B:${c.needs.blankets}</div>
+          ${itemChipsHtml(c.needs)}
         </div>`
       )
       .join("");
@@ -570,19 +678,12 @@ function renderSidebar(world) {
   ordersCountEl.textContent = `${orders.length} orders`;
   ordersListEl.innerHTML = sorted
     .map((o) => {
-      const items = o.items;
-      const itemParts = [
-        items.water > 0 ? `W:${items.water}` : "",
-        items.food > 0 ? `F:${items.food}` : "",
-        items.medicine > 0 ? `M:${items.medicine}` : "",
-        items.blankets > 0 ? `B:${items.blankets}` : "",
-      ].filter(Boolean);
       const whName = whMap.get(o.assigned_warehouse_id) || "Unassigned";
       const vehName = vehMap.get(o.assigned_vehicle_id) || "Waiting vehicle";
-      const sosBadge = o.source === "sos_intake" ? `<span class="tag tag-sos">From SOS</span>` : "";
+      const sosBadge = o.source === "sos_intake" ? `<span class="pill pill-sos">From SOS</span>` : "";
       const phaseBadge =
         o.status === "in_transit" && o.delivery_phase
-          ? `<span class="tag tag-phase">${esc(o.delivery_phase)}</span>`
+          ? `<span class="pill pill-phase">${esc(o.delivery_phase)}</span>`
           : "";
 
       let proposedHtml = "";
@@ -611,22 +712,23 @@ function renderSidebar(world) {
           ? `<button class="btn-inline" data-why-id="${esc(o.id)}">Why?</button>`
           : "";
 
+      const statusText = o.status.replace("_", " ");
       return `
-        <div class="row-item">
-          <div class="row-top">
-            <span class="row-title">${esc(o.location_name)}</span>
-            <span class="mono-count">${o.people} people</span>
+        <div class="order-item">
+          <div class="order-top">
+            <span class="order-title">${esc(o.location_name)}</span>
+            <span class="order-people">${o.people} people</span>
           </div>
-          <div class="row-muted">${itemParts.join(" · ")}</div>
-          <div class="row-tags">
-            <span class="tag tag-${esc(o.medical_urgency)}">${esc(o.medical_urgency)}</span>
+          ${itemChipsHtml(o.items)}
+          <div class="order-tags">
+            <span class="pill pill-${esc(o.medical_urgency)}">${esc(o.medical_urgency)}</span>
             ${sosBadge}
             ${phaseBadge}
           </div>
           ${proposedHtml}
-          <div class="row-footer">
-            <span>
-              <span class="status-${esc(o.status)}">${esc(o.status.replace("_", " ").toUpperCase())}</span>
+          <div class="order-foot">
+            <span class="order-meta">
+              <span class="status status-${esc(o.status)}">${esc(statusText.charAt(0).toUpperCase() + statusText.slice(1))}</span>
               · ${esc(vehName)} · ${esc(whName)}
             </span>
             <span class="row-actions">
@@ -679,9 +781,7 @@ async function fetchWorld() {
 function connectStream() {
   if (sseSource) sseSource.close();
   sseSource = new EventSource(api("/api/stream"));
-  sseSource.onopen = () => {
-    document.getElementById("sse-status").textContent = "LIVE";
-  };
+  sseSource.onopen = () => setLiveStatus("Live", true);
   sseSource.onmessage = (evt) => {
     try {
       applyWorld(JSON.parse(evt.data));
@@ -689,9 +789,7 @@ function connectStream() {
       console.error("SSE parse error", e);
     }
   };
-  sseSource.onerror = () => {
-    document.getElementById("sse-status").textContent = "RECONNECTING";
-  };
+  sseSource.onerror = () => setLiveStatus("Reconnecting", false);
 }
 
 document.getElementById("btn-seed-orders").addEventListener("click", async () => {
@@ -705,7 +803,7 @@ document.getElementById("btn-seed-orders").addEventListener("click", async () =>
 document.getElementById("btn-dispatch").addEventListener("click", async () => {
   const btn = document.getElementById("btn-dispatch");
   btn.disabled = true;
-  btn.textContent = "Coordinating...";
+  setButtonLabel(btn, "Coordinating…");
   try {
     const res = await fetch(api("/api/coordinator/run"), { method: "POST" });
     if (res.ok) {
@@ -714,7 +812,7 @@ document.getElementById("btn-dispatch").addEventListener("click", async () => {
     }
   } finally {
     btn.disabled = false;
-    btn.textContent = "Dispatch Relief";
+    setButtonLabel(btn, "Dispatch Relief");
   }
 });
 
@@ -842,7 +940,7 @@ sosForm.addEventListener("submit", async (e) => {
   if (!message) return;
 
   btn.disabled = true;
-  btn.textContent = "Parsing...";
+  setButtonLabel(btn, "Parsing…");
   try {
     const res = await fetch(api("/api/sos"), {
       method: "POST",
@@ -856,7 +954,7 @@ sosForm.addEventListener("submit", async (e) => {
     }
   } finally {
     btn.disabled = false;
-    btn.textContent = "Send SOS";
+    setButtonLabel(btn, "Send SOS");
   }
 });
 
@@ -877,16 +975,57 @@ document.getElementById("why-modal").addEventListener("click", (e) => {
   }
 });
 
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") document.getElementById("why-modal").classList.add("hidden");
+});
+
+/* ---------- Theme (light/dark) + frost slider ---------- */
+function storeSet(key, value) {
+  try {
+    localStorage.setItem(key, value);
+  } catch (_err) {
+    // Storage blocked (private mode etc.): the setting just won't persist.
+  }
+}
+
+function applyTheme(theme, persist = false) {
+  const t = theme === "dark" ? "dark" : "light";
+  document.documentElement.setAttribute("data-theme", t);
+  setBaseLayer(t);
+  readThemeColors();
+  if (persist) storeSet("rs-theme", t);
+  if (currentWorld) renderMap(currentWorld);
+}
+
+document.getElementById("btn-theme").addEventListener("click", () => {
+  const isDark = document.documentElement.getAttribute("data-theme") === "dark";
+  applyTheme(isDark ? "light" : "dark", true);
+});
+
+const frostInput = document.getElementById("frost-range");
+frostInput.value =
+  parseFloat(getComputedStyle(document.documentElement).getPropertyValue("--frost")) || 0.35;
+frostInput.addEventListener("input", () => {
+  document.documentElement.style.setProperty("--frost", frostInput.value);
+  storeSet("rs-frost", frostInput.value);
+});
+
+applyTheme(document.documentElement.getAttribute("data-theme"));
+
+function setLiveStatus(text, healthy) {
+  document.getElementById("sse-status").textContent = text;
+  document.querySelector(".live-pill")?.classList.toggle("warn", !healthy);
+}
+
 // Render's free tier sleeps; keep retrying until the backend wakes instead of leaving a blank map.
 async function boot(attempt = 1) {
-  const statusEl = document.getElementById("sse-status");
   try {
     await fetchWorld();
     connectStream();
     syncWeatherFromBrowser();
   } catch (err) {
     console.warn(`Backend not reachable yet (attempt ${attempt}):`, err);
-    statusEl.textContent = "WAKING BACKEND…";
+    setLiveStatus("Waking backend…", false);
     setTimeout(() => boot(attempt + 1), Math.min(2000 * attempt, 8000));
   }
 }
