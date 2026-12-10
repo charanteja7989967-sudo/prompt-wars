@@ -279,96 +279,116 @@ function makeDivIcon(cls, text) {
   });
 }
 
+// Static layers (roads, junctions, hazards, warehouses, camps) are redrawn only when their data
+// changes; trucks and routes update on every tick. Keeps the map smooth with frequent updates.
+const layerSigs = {};
+function layerChanged(key, sig) {
+  if (layerSigs[key] === sig) return false;
+  layerSigs[key] = sig;
+  return true;
+}
+
 function renderMap(world) {
   const nodeById = new Map(world.nodes.map((n) => [n.id, n]));
+  const blockedCount = world.edges.filter((e) => e.blocked).length;
 
   // Road edges
-  layers.edges.clearLayers();
-  let blockedCount = 0;
-  for (const edge of world.edges) {
-    const a = nodeById.get(edge.from);
-    const b = nodeById.get(edge.to);
-    if (!a || !b) continue;
-    if (edge.blocked) blockedCount += 1;
+  if (layerChanged("edges", `${themeColors.road}|${world.edges.map((e) => (e.blocked ? e.id : "")).join(",")}`)) {
+    layers.edges.clearLayers();
+    for (const edge of world.edges) {
+      const a = nodeById.get(edge.from);
+      const b = nodeById.get(edge.to);
+      if (!a || !b) continue;
 
-    const poly = L.polyline(
-      [
-        [a.lat, a.lng],
-        [b.lat, b.lng],
-      ],
-      edge.blocked
-        ? { color: "#E5484D", weight: 3.5, dashArray: "6 6", opacity: 0.95 }
-        : { color: themeColors.road, weight: 1.5, opacity: 0.8 }
-    );
-    poly.bindPopup(
-      `<strong>${esc(edge.name)}</strong><br/>Distance: ${edge.distance_km} km<br/>Type: ${
-        edge.is_bridge ? "Bridge / Flyover" : "Road"
-      }<br/>Status: ${edge.blocked ? `BLOCKED (${esc(edge.blocked_reason || "Hazard")})` : "Open"}`
-    );
-    poly.addTo(layers.edges);
+      const poly = L.polyline(
+        [
+          [a.lat, a.lng],
+          [b.lat, b.lng],
+        ],
+        edge.blocked
+          ? { color: "#E5484D", weight: 3.5, dashArray: "6 6", opacity: 0.95 }
+          : { color: themeColors.road, weight: 1.5, opacity: 0.8 }
+      );
+      poly.bindPopup(
+        `<strong>${esc(edge.name)}</strong><br/>Distance: ${edge.distance_km} km<br/>Type: ${
+          edge.is_bridge ? "Bridge / Flyover" : "Road"
+        }<br/>Status: ${edge.blocked ? `BLOCKED (${esc(edge.blocked_reason || "Hazard")})` : "Open"}`
+      );
+      poly.addTo(layers.edges);
+    }
   }
 
   // Road nodes
-  layers.nodes.clearLayers();
-  for (const node of world.nodes) {
-    L.circleMarker([node.lat, node.lng], {
-      radius: 3,
-      color: themeColors.nodeStroke,
-      fillColor: themeColors.nodeFill,
-      fillOpacity: 0.8,
-      weight: 1,
-    })
-      .bindTooltip(`${node.name} (${node.id})`, { direction: "top" })
-      .addTo(layers.nodes);
+  if (layerChanged("nodes", `${themeColors.nodeFill}|${themeColors.nodeStroke}|${world.nodes.length}`)) {
+    layers.nodes.clearLayers();
+    for (const node of world.nodes) {
+      L.circleMarker([node.lat, node.lng], {
+        radius: 3,
+        color: themeColors.nodeStroke,
+        fillColor: themeColors.nodeFill,
+        fillOpacity: 0.8,
+        weight: 1,
+      })
+        .bindTooltip(`${node.name} (${node.id})`, { direction: "top" })
+        .addTo(layers.nodes);
+    }
   }
 
   // Hazard zones
-  layers.hazards.clearLayers();
-  for (const h of world.hazards || []) {
-    L.circle([h.lat, h.lng], {
-      radius: h.radius_m,
-      color: "#EF4444",
-      fillColor: "#EF4444",
-      fillOpacity: 0.18,
-      weight: 1.5,
-    })
-      .bindPopup(`<strong>${esc(h.name)}</strong><br/>${esc(h.description)}`)
-      .addTo(layers.hazards);
+  if (layerChanged("hazards", (world.hazards || []).map((h) => h.id).join(","))) {
+    layers.hazards.clearLayers();
+    for (const h of world.hazards || []) {
+      L.circle([h.lat, h.lng], {
+        radius: h.radius_m,
+        color: "#EF4444",
+        fillColor: "#EF4444",
+        fillOpacity: 0.18,
+        weight: 1.5,
+      })
+        .bindPopup(`<strong>${esc(h.name)}</strong><br/>${esc(h.description)}`)
+        .addTo(layers.hazards);
+    }
   }
 
   // Warehouses
-  layers.warehouses.clearLayers();
-  world.warehouses.forEach((w, idx) => {
-    const s = w.stock;
-    const r = w.reserved;
-    const marker = L.marker([w.lat, w.lng], {
-      icon: makeDivIcon("marker-warehouse", `W${idx + 1}`),
-      zIndexOffset: 200,
+  if (layerChanged("warehouses", JSON.stringify(world.warehouses.map((w) => [w.stock, w.reserved])))) {
+    layers.warehouses.clearLayers();
+    world.warehouses.forEach((w, idx) => {
+      const s = w.stock;
+      const r = w.reserved;
+      const marker = L.marker([w.lat, w.lng], {
+        icon: makeDivIcon("marker-warehouse", `W${idx + 1}`),
+        zIndexOffset: 200,
+        title: `Warehouse: ${w.name}`,
+      });
+      marker.bindPopup(
+        `<strong>${esc(w.name)}</strong><br/>
+         Water: ${s.water} (res ${r.water})<br/>
+         Food: ${s.food} (res ${r.food})<br/>
+         Medicine: ${s.medicine} (res ${r.medicine})<br/>
+         Blankets: ${s.blankets} (res ${r.blankets})`
+      );
+      marker.addTo(layers.warehouses);
     });
-    marker.bindPopup(
-      `<strong>${esc(w.name)}</strong><br/>
-       Water: ${s.water} (res ${r.water})<br/>
-       Food: ${s.food} (res ${r.food})<br/>
-       Medicine: ${s.medicine} (res ${r.medicine})<br/>
-       Blankets: ${s.blankets} (res ${r.blankets})`
-    );
-    marker.addTo(layers.warehouses);
-  });
+  }
 
   // Camps
-  layers.camps.clearLayers();
-  world.camps.forEach((c, idx) => {
-    const marker = L.marker([c.lat, c.lng], {
-      icon: makeDivIcon("marker-camp", `C${idx + 1}`),
-      zIndexOffset: 150,
+  if (layerChanged("camps", world.camps.map((c) => `${c.id}:${c.people}`).join(","))) {
+    layers.camps.clearLayers();
+    world.camps.forEach((c, idx) => {
+      const marker = L.marker([c.lat, c.lng], {
+        icon: makeDivIcon("marker-camp", `C${idx + 1}`),
+        zIndexOffset: 150,
+        title: `Relief camp: ${c.name}, ${c.people} people`,
+      });
+      marker.bindPopup(
+        `<strong>${esc(c.name)}</strong><br/>
+         People: <b>${c.people}</b><br/>
+         Needs — Water: ${c.needs.water}, Food: ${c.needs.food}, Med: ${c.needs.medicine}, Blankets: ${c.needs.blankets}`
+      );
+      marker.addTo(layers.camps);
     });
-    marker.bindPopup(
-      `<strong>${esc(c.name)}</strong><br/>
-       People: <b>${c.people}</b><br/>
-       Needs — Water: ${c.needs.water}, Food: ${c.needs.food}, Med: ${c.needs.medicine}, Blankets: ${c.needs.blankets}`
-    );
-    marker.addTo(layers.camps);
-  });
+  }
 
   // Vehicles + active routes (offset slightly when sharing exact coordinates with warehouses/other idle trucks)
   layers.routes.clearLayers();
@@ -407,11 +427,12 @@ function renderMap(world) {
     if (vehicleMarkers.has(v.id)) {
       const m = vehicleMarkers.get(v.id);
       m.setLatLng([displayLat, displayLng]);
+      m.options.title = `Truck: ${tooltipText}`;
       m.setIcon(icon);
       m.setPopupContent(popupHtml);
       m.setTooltipContent(tooltipText);
     } else {
-      const m = L.marker([displayLat, displayLng], { icon, zIndexOffset: 300 }).addTo(layers.vehicles);
+      const m = L.marker([displayLat, displayLng], { icon, zIndexOffset: 300, title: `Truck: ${tooltipText}` }).addTo(layers.vehicles);
       m.bindPopup(popupHtml);
       m.bindTooltip(tooltipText, { direction: "top" });
       vehicleMarkers.set(v.id, m);
@@ -476,8 +497,11 @@ function renderMap(world) {
   renderSupplies(world);
 
   // Mode toggle UI
-  document.getElementById("mode-auto").classList.toggle("active", Boolean(world.auto_mode));
-  document.getElementById("mode-approve").classList.toggle("active", !world.auto_mode);
+  for (const [id, on] of [["mode-auto", Boolean(world.auto_mode)], ["mode-approve", !world.auto_mode]]) {
+    const btn = document.getElementById(id);
+    btn.classList.toggle("active", on);
+    btn.setAttribute("aria-pressed", String(on));
+  }
 }
 
 const RING_CIRCUMFERENCE = 2 * Math.PI * 78;
@@ -499,6 +523,9 @@ function renderPeopleRing(world, served) {
   ringEl.style.opacity = pct > 0 ? "1" : "0"; // a 0-length round-capped dash would show as a dot
   document.getElementById("ring-pct").textContent = `${pct.toFixed(pct > 0 && pct < 10 ? 1 : 0)}% reached`;
   document.getElementById("ring-goal").textContent = `of ${total.toLocaleString()} people in need`;
+  document
+    .getElementById("ring-summary")
+    .setAttribute("aria-label", `People served: ${served.toLocaleString()} of ${total.toLocaleString()} people in need (${Math.round(pct)}%)`);
 }
 
 let lastSuppliesSig = "";
@@ -530,13 +557,20 @@ function renderSupplies(world) {
     })
     .join("");
   document.getElementById("stock-total").textContent = `${total.toLocaleString()} units`;
+  document.getElementById("stock-chart").setAttribute(
+    "aria-label",
+    "Unreserved stock. " +
+      world.warehouses
+        .map((w) => `${w.name}: ${STOCK_KEYS.map((k) => `${k} ${avail(w, k).toLocaleString()}`).join(", ")}`)
+        .join(". ")
+  );
 
   document.getElementById("fleet-list").innerHTML = world.vehicles
     .map((v) => {
       const status = v.phase || PHASE_LABEL[v.status] || v.status;
       return `
-        <div class="fleet-item" title="${esc(v.name)} · capacity ${v.capacity}">
-          <span class="fleet-dot ${esc(v.status)}"></span>
+        <div class="fleet-item" role="listitem" title="${esc(v.name)} · capacity ${v.capacity}">
+          <span class="fleet-dot ${esc(v.status)}" aria-hidden="true"></span>
           <span class="fleet-text">
             <span class="fleet-name">${esc(v.name)}</span>
             <span class="fleet-status">${esc(status)} · cap ${v.capacity}</span>
@@ -544,6 +578,15 @@ function renderSupplies(world) {
         </div>`;
     })
     .join("");
+}
+
+/** Announce an action result to screen readers via the polite live region. */
+function announce(message) {
+  const el = document.getElementById("announcer");
+  el.textContent = "";
+  window.setTimeout(() => {
+    el.textContent = message;
+  }, 50);
 }
 
 function setButtonLabel(btn, text) {
@@ -580,7 +623,17 @@ function openWhyModal(orderId) {
     <h4 class="why-h4">Multi-Agent Trace</h4>
     ${traceHtml}
   `;
+  lastFocusBeforeModal = document.activeElement;
   document.getElementById("why-modal").classList.remove("hidden");
+  document.getElementById("why-close").focus();
+}
+
+let lastFocusBeforeModal = null;
+function closeWhyModal() {
+  const modal = document.getElementById("why-modal");
+  if (modal.classList.contains("hidden")) return;
+  modal.classList.add("hidden");
+  if (lastFocusBeforeModal && document.contains(lastFocusBeforeModal)) lastFocusBeforeModal.focus();
 }
 
 function itemChipsHtml(items) {
@@ -650,7 +703,7 @@ function renderSidebar(world) {
     ordersListEl.innerHTML = world.camps
       .map(
         (c) => `
-        <div class="order-item">
+        <div class="order-item" role="listitem">
           <div class="order-top">
             <span class="order-title">${esc(c.name)}</span>
             <span class="order-people">${c.people} people</span>
@@ -704,17 +757,17 @@ function renderSidebar(world) {
 
       const approvalBtns =
         o.status === "pending" && o.approval_status === "pending_approval"
-          ? `<button class="btn-inline accept" data-accept-id="${esc(o.id)}">Accept</button>
-             <button class="btn-inline reject" data-reject-id="${esc(o.id)}">Reject</button>`
+          ? `<button type="button" class="btn-inline accept" data-accept-id="${esc(o.id)}" aria-label="Accept plan for ${esc(o.location_name)}">Accept</button>
+             <button type="button" class="btn-inline reject" data-reject-id="${esc(o.id)}" aria-label="Reject plan for ${esc(o.location_name)}">Reject</button>`
           : "";
       const whyBtn =
         o.coordinator_reason || (o.agent_trace && o.agent_trace.length)
-          ? `<button class="btn-inline" data-why-id="${esc(o.id)}">Why?</button>`
+          ? `<button type="button" class="btn-inline" data-why-id="${esc(o.id)}" aria-label="Why this plan for ${esc(o.location_name)}?">Why?</button>`
           : "";
 
       const statusText = o.status.replace("_", " ");
       return `
-        <div class="order-item">
+        <div class="order-item" role="listitem">
           <div class="order-top">
             <span class="order-title">${esc(o.location_name)}</span>
             <span class="order-people">${o.people} people</span>
@@ -740,31 +793,24 @@ function renderSidebar(world) {
       `;
     })
     .join("");
-
-  ordersListEl.querySelectorAll("[data-why-id]").forEach((btn) => {
-    btn.addEventListener("click", () => openWhyModal(btn.getAttribute("data-why-id")));
-  });
-  ordersListEl.querySelectorAll("[data-accept-id]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.getAttribute("data-accept-id");
-      const res = await fetch(api(`/api/orders/${encodeURIComponent(id)}/accept`), { method: "POST" });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.world) applyWorld(data.world);
-      }
-    });
-  });
-  ordersListEl.querySelectorAll("[data-reject-id]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      const id = btn.getAttribute("data-reject-id");
-      const res = await fetch(api(`/api/orders/${encodeURIComponent(id)}/reject`), { method: "POST" });
-      if (res.ok) {
-        const data = await res.json();
-        if (data.world) applyWorld(data.world);
-      }
-    });
-  });
 }
+
+async function postOrderAction(id, action) {
+  const res = await fetch(api(`/api/orders/${encodeURIComponent(id)}/${action}`), { method: "POST" });
+  if (!res.ok) return;
+  const data = await res.json();
+  if (data.world) applyWorld(data.world);
+  announce(action === "accept" ? "Plan accepted, dispatching." : "Plan rejected, next-best plan proposed.");
+}
+
+// One delegated handler instead of re-binding listeners on every re-render.
+document.getElementById("orders-list").addEventListener("click", (e) => {
+  const btn = e.target.closest("button");
+  if (!btn) return;
+  if (btn.dataset.whyId) openWhyModal(btn.dataset.whyId);
+  else if (btn.dataset.acceptId) postOrderAction(btn.dataset.acceptId, "accept");
+  else if (btn.dataset.rejectId) postOrderAction(btn.dataset.rejectId, "reject");
+});
 
 function applyWorld(world) {
   currentWorld = world;
@@ -809,6 +855,7 @@ document.getElementById("btn-dispatch").addEventListener("click", async () => {
     if (res.ok) {
       const data = await res.json();
       if (data.world) applyWorld(data.world);
+      announce(`Coordinator dispatched ${(data.dispatched || []).length} deliveries.`);
     }
   } finally {
     btn.disabled = false;
@@ -824,6 +871,7 @@ document.getElementById("btn-trigger-flood").addEventListener("click", async () 
     if (res.ok) {
       const data = await res.json();
       if (data.world) applyWorld(data.world);
+      announce("Flood zone created. Affected trucks are rerouting.");
     }
   } finally {
     btn.disabled = false;
@@ -838,6 +886,7 @@ document.getElementById("btn-collapse-bridge").addEventListener("click", async (
     if (res.ok) {
       const data = await res.json();
       if (data.world) applyWorld(data.world);
+      announce("Road collapsed. Affected trucks are rerouting.");
     }
   } finally {
     btn.disabled = false;
@@ -849,6 +898,7 @@ document.getElementById("btn-reset").addEventListener("click", async () => {
   if (res.ok) {
     const data = await res.json();
     applyWorld(data);
+    announce("World reset to the starting state.");
     if (!data.weather || !data.weather.fetched_at || data.weather.unavailable) {
       syncWeatherFromBrowser();
     }
@@ -917,6 +967,7 @@ async function setDispatchMode(autoMode) {
   if (res.ok) {
     const data = await res.json();
     if (data.world) applyWorld(data.world);
+    announce(autoMode ? "Auto dispatch mode on." : "Approve mode on. Review each plan before dispatch.");
   }
 }
 
@@ -951,6 +1002,10 @@ sosForm.addEventListener("submit", async (e) => {
       const data = await res.json();
       sosInput.value = "";
       if (data.world) applyWorld(data.world);
+      const sos = data.sos || {};
+      announce(`SOS received: ${sos.location_name || "new order"}, ${sos.people || 0} people, ${sos.medical_urgency || ""} urgency.`);
+    } else {
+      announce("SOS could not be processed. Please check the message and try again.");
     }
   } finally {
     btn.disabled = false;
@@ -965,18 +1020,29 @@ document.querySelectorAll(".sample-chip").forEach((chip) => {
   });
 });
 
-document.getElementById("why-close").addEventListener("click", () => {
-  document.getElementById("why-modal").classList.add("hidden");
-});
+document.getElementById("why-close").addEventListener("click", closeWhyModal);
 
 document.getElementById("why-modal").addEventListener("click", (e) => {
-  if (e.target.id === "why-modal") {
-    document.getElementById("why-modal").classList.add("hidden");
-  }
+  if (e.target.id === "why-modal") closeWhyModal();
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape") document.getElementById("why-modal").classList.add("hidden");
+  const modal = document.getElementById("why-modal");
+  if (modal.classList.contains("hidden")) return;
+  if (e.key === "Escape") closeWhyModal();
+  if (e.key === "Tab") {
+    // Keep keyboard focus inside the open dialog.
+    const focusable = modal.querySelectorAll("button, [href], [tabindex]:not([tabindex='-1'])");
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && document.activeElement === first) {
+      e.preventDefault();
+      last.focus();
+    } else if (!e.shiftKey && document.activeElement === last) {
+      e.preventDefault();
+      first.focus();
+    }
+  }
 });
 
 /* ---------- Theme (light/dark) + frost slider ---------- */
@@ -994,6 +1060,9 @@ function applyTheme(theme, persist = false) {
   setBaseLayer(t);
   readThemeColors();
   if (persist) storeSet("rs-theme", t);
+  const themeBtn = document.getElementById("btn-theme");
+  themeBtn.setAttribute("aria-pressed", String(t === "dark"));
+  themeBtn.setAttribute("aria-label", t === "dark" ? "Switch to light mode" : "Switch to dark mode");
   if (currentWorld) renderMap(currentWorld);
 }
 

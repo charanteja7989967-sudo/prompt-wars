@@ -5,24 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ReliefSwarm</title>
   <meta name="description" content="Multi-agent disaster relief coordination for Bengaluru: live map, SOS intake, and agent-driven dispatch." />
-  <script>
-    // Apply saved theme/frost before first paint (no flash).
-    (function () {
-      try {
-        var t = localStorage.getItem("rs-theme");
-        if (t === "dark" || t === "light") document.documentElement.setAttribute("data-theme", t);
-        var f = localStorage.getItem("rs-frost");
-        if (f !== null && !isNaN(Number(f))) document.documentElement.style.setProperty("--frost", f);
-      } catch (e) {}
-    })();
-  </script>
+  <script src="/static/theme-init.js"></script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="" />
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
+  <a class="skip-link" href="#main">Skip to main content</a>
+  <noscript><p class="noscript">ReliefSwarm needs JavaScript to show the live relief map.</p></noscript>
   <!-- Soft blurred backdrop the glass panels sit on -->
   <div class="backdrop" aria-hidden="true">
     <span class="blob b1"></span>
@@ -37,22 +29,22 @@
     <header class="topbar">
       <div class="brand">
         <span class="brand-mark" aria-hidden="true">
-          <svg viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+          <svg aria-hidden="true" focusable="false" viewBox="0 0 24 24"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
         </span>
         <span class="brand-name">ReliefSwarm</span>
-        <span class="llm-chip" title="LLM status">
+        <span class="llm-chip" title="LLM status" role="status" aria-live="polite">
           <span id="llm-dot" class="llm-dot" title="LLM status: Checking"></span>
           <span id="llm-label">Checking</span>
         </span>
       </div>
 
       <nav class="pill-nav" role="group" aria-label="Dispatch mode">
-        <button id="mode-auto" class="pill-tab active" data-mode="auto">Auto dispatch</button>
-        <button id="mode-approve" class="pill-tab" data-mode="approve">Approve</button>
+        <button type="button" id="mode-auto" class="pill-tab active" data-mode="auto" aria-pressed="true">Auto dispatch</button>
+        <button type="button" id="mode-approve" class="pill-tab" data-mode="approve" aria-pressed="false">Approve</button>
       </nav>
 
       <div class="top-tools">
-        <button id="weather-pill" class="tool-pill weather-pill" title="Refresh live Open-Meteo Bengaluru weather">
+        <button type="button" id="weather-pill" class="tool-pill weather-pill" title="Refresh live Open-Meteo Bengaluru weather">
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="M20 12h2"/><path d="m19.07 4.93-1.41 1.41"/><path d="M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></svg>
           <span id="m-weather">Weather unavailable</span>
         </button>
@@ -60,7 +52,7 @@
           <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 22a7 7 0 0 0 7-7c0-2-1-3.9-3-5.5s-3.5-4-4-6.5c-.5 2.5-2 4.9-4 6.5C6 11.1 5 13 5 15a7 7 0 0 0 7 7z"/></svg>
           <input id="frost-range" type="range" min="0" max="1" step="0.05" value="0.35" aria-label="Frost amount" />
         </label>
-        <button id="btn-theme" class="tool-round" title="Toggle dark mode" aria-label="Toggle dark mode">
+        <button type="button" id="btn-theme" class="tool-round" title="Toggle dark mode" aria-label="Switch to dark mode" aria-pressed="false">
           <svg class="ico moon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
           <svg class="ico sun" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>
         </button>
@@ -68,7 +60,7 @@
     </header>
 
     <!-- Frosted sheet -->
-    <main class="sheet">
+    <main id="main" class="sheet" tabindex="-1">
       <div class="sheet-head">
         <div>
           <h1>Operations</h1>
@@ -86,32 +78,32 @@
               <p class="card-sub">Trucks, camps, hazards and safe routes</p>
             </div>
             <div class="toolbar">
-              <button id="btn-dispatch" class="btn btn-primary" title="Run Coordinator Agent to prioritize and dispatch vehicles">
+              <button type="button" id="btn-dispatch" class="btn btn-primary" title="Run Coordinator Agent to prioritize and dispatch vehicles">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 14a1 1 0 0 1-.78-1.63l9.9-10.2a.5.5 0 0 1 .86.46l-1.92 6.02A1 1 0 0 0 13 10h7a1 1 0 0 1 .78 1.63l-9.9 10.2a.5.5 0 0 1-.86-.46l1.92-6.02A1 1 0 0 0 11 14z"/></svg>
                 <span class="btn-label">Dispatch Relief</span>
               </button>
-              <button id="btn-seed-orders" class="btn btn-soft" title="Queue orders from the 8 relief camps">
+              <button type="button" id="btn-seed-orders" class="btn btn-soft" title="Queue orders from the 8 relief camps">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M11 12H3"/><path d="M16 6H3"/><path d="M16 18H3"/><path d="M18 9v6"/><path d="M21 12h-6"/></svg>
                 <span class="btn-label">Queue Camps</span>
               </button>
-              <button id="btn-trigger-flood" class="btn btn-soft" title="Create a flood hazard zone and block roads inside it">
+              <button type="button" id="btn-trigger-flood" class="btn btn-soft" title="Create a flood hazard zone and block roads inside it">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 6c.6.5 1.2 1 2.5 1C7 7 7 5 9.5 5c2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 12c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/><path d="M2 18c.6.5 1.2 1 2.5 1 2.5 0 2.5-2 5-2 2.6 0 2.4 2 5 2 2.5 0 2.5-2 5-2 1.3 0 1.9.5 2.5 1"/></svg>
                 <span class="btn-label">Flood</span>
               </button>
-              <button id="btn-collapse-bridge" class="btn btn-soft" title="Collapse an active bridge/road segment">
+              <button type="button" id="btn-collapse-bridge" class="btn btn-soft" title="Collapse an active bridge/road segment">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/></svg>
                 <span class="btn-label">Collapse bridge</span>
               </button>
-              <button id="btn-reset" class="btn btn-icon-soft" title="Reset world to Bengaluru seed state" aria-label="Reset world">
+              <button type="button" id="btn-reset" class="btn btn-icon-soft" title="Reset world to Bengaluru seed state" aria-label="Reset world">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
               </button>
             </div>
           </div>
 
           <div class="map-wrap">
-            <div id="map"></div>
+            <div id="map" role="region" aria-label="Live map of Bengaluru relief operations: warehouses, camps, trucks, hazards and routes" aria-describedby="m-stats"></div>
 
-            <div class="map-legend" tabindex="0" aria-label="Map legend">
+            <div class="map-legend" tabindex="0" role="group" aria-label="Map legend">
               <div class="legend-trigger">
                 <svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
                 <span class="legend-title">Legend</span>
@@ -138,7 +130,7 @@
                 <p class="card-sub">Across all camps and SOS calls</p>
               </div>
             </div>
-            <div class="ring-wrap">
+            <div class="ring-wrap" id="ring-summary" role="img" aria-label="People served: 0 of 0 people in need">
               <svg class="ring" viewBox="0 0 200 200" aria-hidden="true">
                 <defs>
                   <linearGradient id="ring-grad" x1="0" y1="0" x2="1" y2="1">
@@ -196,13 +188,17 @@
           <span class="chip-ico danger"><svg class="ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M12 7v2"/><path d="M12 13h.01"/></svg></span>
           <div>
             <h2>SOS Intake</h2>
-            <p class="card-sub">Any language: Kannada, Hindi, Tamil, English, or mixed</p>
+            <p class="card-sub" id="sos-hint">Any language: Kannada, Hindi, Tamil, English, or mixed. Press Enter to send.</p>
           </div>
         </div>
         <form id="sos-form" class="sos-bar">
+          <label for="sos-input" class="sr-only">SOS message in any language</label>
           <textarea
             id="sos-input"
             rows="1"
+            maxlength="1000"
+            required
+            aria-describedby="sos-hint"
             placeholder="e.g. Bellandur 80 people trapped, urgent insulin &amp; water"
           ></textarea>
           <button id="btn-send-sos" type="submit" class="btn btn-primary">
@@ -211,9 +207,9 @@
           </button>
           <div class="sos-samples">
             <span class="muted small">Try:</span>
-            <button type="button" class="sample-chip" data-sos="ಬೆಳ್ಳಂದೂರು ಕ್ಯಾಂಪ್ ನಲ್ಲಿ 95 ಜನ ಸಿಲುಕಿದ್ದಾರೆ, ತುರ್ತು ಔಷಧಿ ಮತ್ತು ನೀರು ಬೇಕು">Kannada</button>
-            <button type="button" class="sample-chip" data-sos="कोरमंगला में बाढ़ से 70 लोग फंसे हैं, गंभीर चोटें हैं, तुरंत दवा और खाना चाहिए">Hindi</button>
-            <button type="button" class="sample-chip" data-sos="Indiranagar near metro 60 people stranded, urgent water food & 25 medicine kits">Mixed EN</button>
+            <button type="button" class="sample-chip" aria-label="Use a sample SOS in Kannada" data-sos="ಬೆಳ್ಳಂದೂರು ಕ್ಯಾಂಪ್ ನಲ್ಲಿ 95 ಜನ ಸಿಲುಕಿದ್ದಾರೆ, ತುರ್ತು ಔಷಧಿ ಮತ್ತು ನೀರು ಬೇಕು">Kannada</button>
+            <button type="button" class="sample-chip" aria-label="Use a sample SOS in Hindi" data-sos="कोरमंगला में बाढ़ से 70 लोग फंसे हैं, गंभीर चोटें हैं, तुरंत दवा और खाना चाहिए">Hindi</button>
+            <button type="button" class="sample-chip" aria-label="Use a sample SOS in mixed English" data-sos="Indiranagar near metro 60 people stranded, urgent water food & 25 medicine kits">Mixed EN</button>
           </div>
         </form>
       </section>
@@ -228,7 +224,7 @@
             </div>
             <span class="count-pill" id="orders-count">0 orders</span>
           </div>
-          <div class="list-body" id="orders-list">
+          <div class="list-body" id="orders-list" role="list" aria-label="Active relief orders">
             <div class="empty-state">Click Dispatch Relief or send an SOS to coordinate agents.</div>
           </div>
         </section>
@@ -239,9 +235,9 @@
               <h2>Agent Feed</h2>
               <p class="card-sub">What each agent decided, in real time</p>
             </div>
-            <span class="live-pill"><span class="live-dot"></span><span id="sse-status">Connecting</span></span>
+            <span class="live-pill"><span class="live-dot" aria-hidden="true"></span><span id="sse-status" role="status" aria-live="polite">Connecting</span></span>
           </div>
-          <div class="list-body feed-list" id="agent-feed"></div>
+          <div class="list-body feed-list" id="agent-feed" role="log" aria-live="off" aria-label="Agent decisions"></div>
         </section>
 
         <section class="card list-card" id="supplies-panel">
@@ -252,31 +248,34 @@
             </div>
             <span class="total-text">Total <strong id="stock-total">0</strong></span>
           </div>
-          <div class="stock-legend">
+          <div class="stock-legend" aria-hidden="true">
             <span><i class="sw sw-water"></i>Water</span>
             <span><i class="sw sw-food"></i>Food</span>
             <span><i class="sw sw-med"></i>Medicine</span>
             <span><i class="sw sw-blank"></i>Blankets</span>
           </div>
-          <div class="stock-chart" id="stock-chart"></div>
-          <div class="fleet-list" id="fleet-list"></div>
+          <div class="stock-chart" id="stock-chart" role="img" aria-label="Unreserved stock per warehouse"></div>
+          <div class="fleet-list" id="fleet-list" role="list" aria-label="Truck status"></div>
         </section>
       </div>
     </main>
   </div>
+
+  <!-- Screen-reader announcements for actions (dispatch, SOS, hazards) -->
+  <div id="announcer" class="sr-only" role="status" aria-live="polite"></div>
 
   <!-- Why? Reasoning Modal -->
   <div id="why-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="why-title">
     <div class="modal-card">
       <div class="modal-header">
         <h3 id="why-title">Coordinator Decision — Why?</h3>
-        <button id="why-close" class="tool-round small" aria-label="Close">&times;</button>
+        <button type="button" id="why-close" class="tool-round small" aria-label="Close dialog">&times;</button>
       </div>
       <div class="modal-body" id="why-body"></div>
     </div>
   </div>
 
-  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
   <script src="/static/config.js"></script>
   <script src="/static/app.js"></script>
 </body>

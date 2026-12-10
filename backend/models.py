@@ -1,13 +1,15 @@
+"""Pydantic models for the ReliefSwarm world state and API requests."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import Dict, List, Optional
+
 from pydantic import BaseModel, Field
 
 
 def utc_now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 class ItemBundle(BaseModel):
@@ -174,19 +176,23 @@ class WeatherStatus(BaseModel):
     unavailable: bool = False
 
 
+# Input limits keep requests small and coordinates inside a sane range.
+MAX_SOS_CHARS = 1000
+
+
 class SOSSubmitRequest(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=MAX_SOS_CHARS)
 
 
 class FloodTriggerRequest(BaseModel):
-    area: Optional[str] = None
-    lat: Optional[float] = None
-    lng: Optional[float] = None
-    radius_m: float = 2200.0
+    area: Optional[str] = Field(default=None, max_length=120)
+    lat: Optional[float] = Field(default=None, ge=-90, le=90)
+    lng: Optional[float] = Field(default=None, ge=-180, le=180)
+    radius_m: float = Field(default=2200.0, gt=0, le=20000)
 
 
 class BridgeCollapseRequest(BaseModel):
-    edge_id: Optional[str] = None
+    edge_id: Optional[str] = Field(default=None, max_length=64)
 
 
 class ModeToggleRequest(BaseModel):
@@ -194,8 +200,8 @@ class ModeToggleRequest(BaseModel):
 
 
 class WeatherReportRequest(BaseModel):
-    temperature_c: Optional[float] = None
-    precipitation_mm: Optional[float] = None
-    rain_mm: Optional[float] = None
-    wind_speed_kmh: Optional[float] = None
-    weather_code: Optional[int] = None
+    temperature_c: Optional[float] = Field(default=None, ge=-90, le=70)
+    precipitation_mm: Optional[float] = Field(default=None, ge=0, le=2000)
+    rain_mm: Optional[float] = Field(default=None, ge=0, le=2000)
+    wind_speed_kmh: Optional[float] = Field(default=None, ge=0, le=500)
+    weather_code: Optional[int] = Field(default=None, ge=0, le=99)

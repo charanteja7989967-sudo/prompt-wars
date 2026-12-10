@@ -4,7 +4,6 @@ from typing import Any, Dict, List
 
 from backend.models import ItemBundle, Warehouse
 
-
 ITEM_KEYS = ("water", "food", "medicine", "blankets")
 
 

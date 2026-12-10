@@ -6,7 +6,6 @@ from typing import Dict, List, Optional, Tuple
 
 from backend.models import HazardZone, RoadEdge, RoadNode
 
-
 EARTH_RADIUS_KM = 6371.0
 
 

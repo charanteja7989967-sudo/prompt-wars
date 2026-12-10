@@ -1,13 +1,14 @@
+"""FastAPI entrypoint: REST + SSE API, static dashboard, and background simulation loops."""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator, Optional
 
-from fastapi import Body, FastAPI, HTTPException
+from fastapi import Body, FastAPI, HTTPException, Path, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -43,6 +44,8 @@ from backend.world.state import world
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("reliefswarm")
 
+ORDER_ID_PATTERN = r"^[A-Za-z0-9_-]+$"
+
 _dispatch_lock = asyncio.Lock()
 _coordinator_wakeup = asyncio.Event()
 
@@ -60,7 +63,7 @@ async def _auto_coordinator_loop() -> None:
     while True:
         try:
             await asyncio.wait_for(_coordinator_wakeup.wait(), timeout=3.5)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             pass
         _coordinator_wakeup.clear()
 
@@ -133,6 +136,45 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+# Compress JSON snapshots (~60 KB -> ~8 KB). Starlette never buffers text/event-stream responses.
+app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+CONTENT_SECURITY_POLICY = "; ".join(
+    [
+        "default-src 'self'",
+        "script-src 'self' https://unpkg.com",
+        "style-src 'self' 'unsafe-inline' https://unpkg.com https://fonts.googleapis.com",
+        "font-src 'self' https://fonts.gstatic.com",
+        "img-src 'self' data: https://server.arcgisonline.com https://unpkg.com",
+        "connect-src 'self' https://api.open-meteo.com",
+        "frame-ancestors 'none'",
+        "base-uri 'self'",
+        "form-action 'self'",
+    ]
+)
+SECURITY_HEADERS = {
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+}
+
+
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    """Attach security headers to every response, a CSP to HTML, and cache rules to static files."""
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    if response.headers.get("content-type", "").startswith("text/html"):
+        response.headers["Content-Security-Policy"] = CONTENT_SECURITY_POLICY
+    if request.url.path.startswith("/static/"):
+        response.headers["Cache-Control"] = "public, max-age=300"
+    elif request.url.path.startswith("/api/"):
+        response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
 app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
 
 
@@ -168,8 +210,7 @@ async def stream_world() -> StreamingResponse:
             if cur_version != last_version:
                 last_version = cur_version
                 keepalive_ticks = 0
-                payload = json.dumps(world.snapshot())
-                yield f"data: {payload}\n\n"
+                yield f"data: {world.snapshot_json()}\n\n"
             else:
                 keepalive_ticks += 1
                 if keepalive_ticks >= 40:
@@ -238,7 +279,7 @@ async def set_mode(req: ModeToggleRequest) -> dict:
 
 
 @app.post("/api/orders/{order_id}/accept")
-async def accept_order(order_id: str) -> dict:
+async def accept_order(order_id: str = Path(max_length=64, pattern=ORDER_ID_PATTERN)) -> dict:
     order = world.accept_order(order_id)
     if not order:
         raise HTTPException(status_code=404, detail="Order not found or already closed")
@@ -247,7 +288,7 @@ async def accept_order(order_id: str) -> dict:
 
 
 @app.post("/api/orders/{order_id}/reject")
-async def reject_order(order_id: str) -> dict:
+async def reject_order(order_id: str = Path(max_length=64, pattern=ORDER_ID_PATTERN)) -> dict:
     res = await asyncio.to_thread(reject_and_repropose_order, order_id)
     if not res:
         raise HTTPException(status_code=404, detail="Order not found or already in transit/delivered")

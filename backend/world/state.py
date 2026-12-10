@@ -31,6 +31,8 @@ class WorldState:
 
     def __init__(self) -> None:
         self._lock = threading.RLock()
+        self._snapshot_cache: Optional[Tuple[int, Dict[str, Any]]] = None
+        self._snapshot_json_cache: Optional[Tuple[int, str]] = None
         self._listeners: List[Callable[[Dict[str, Any]], None]] = []
         self.city: str = "Bengaluru"
         self.center: List[float] = [12.9716, 77.5946]
@@ -383,6 +385,25 @@ class WorldState:
         vehicle.total_distance_km = 0.0
 
     def snapshot(self) -> Dict[str, Any]:
+        """Full world snapshot, rebuilt only when state_version changes (shared by all clients)."""
+        with self._lock:
+            if self._snapshot_cache is not None and self._snapshot_cache[0] == self.state_version:
+                return self._snapshot_cache[1]
+            snap = self._build_snapshot()
+            self._snapshot_cache = (self.state_version, snap)
+            return snap
+
+    def snapshot_json(self) -> str:
+        """JSON-encoded snapshot, serialized once per state_version for the SSE stream."""
+        with self._lock:
+            version = self.state_version
+            if self._snapshot_json_cache is not None and self._snapshot_json_cache[0] == version:
+                return self._snapshot_json_cache[1]
+            payload = json.dumps(self.snapshot())
+            self._snapshot_json_cache = (version, payload)
+            return payload
+
+    def _build_snapshot(self) -> Dict[str, Any]:
         with self._lock:
             delivered_orders = [o for o in self.orders.values() if o.status == OrderStatus.DELIVERED]
             in_transit_orders = [o for o in self.orders.values() if o.status == OrderStatus.IN_TRANSIT]

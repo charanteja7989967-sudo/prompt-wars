@@ -1,0 +1,20 @@
+[project]
+name = "reliefswarm"
+version = "0.6.0"
+description = "Multi-agent disaster relief coordination for Bengaluru (FastAPI + Gemini + Leaflet)"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.coverage.run]
+source = ["backend"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+ignore = ["UP006", "UP007", "UP035", "UP045", "UP042", "B008", "B905", "E501"]

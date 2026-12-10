@@ -94,6 +94,49 @@ The page updates live through Server-Sent Events, and it works on phones as well
 6. Switch to **Approve** mode, click **Queue Camps**, and accept or reject the proposed plans.
 7. Click the **reset** button (↻) to start over.
 
+## Quality
+
+### Testing
+
+46 automated tests (`tests/`) cover routing (Dijkstra, blocked roads, unreachable camps), inventory
+reservation, multilingual SOS parsing (English, Kannada, Hindi), priority ranking, full dispatch and
+delivery cycles, flood / bridge / weather hazards, number-checking of AI explanations, every API
+endpoint, input validation, CORS, security headers, gzip, and static accessibility checks on the HTML.
+Tests run without a Gemini key or network, using the rule-based agents.
+
+```bash
+pip install -r requirements-dev.txt
+pytest --cov=backend      # tests + coverage
+ruff check backend tests  # lint
+```
+
+GitHub Actions runs lint and tests on every push (`.github/workflows/tests.yml`).
+
+### Accessibility
+
+- Skip link, landmarks (`header`, `main`, labelled regions) and a logical heading order
+- Every button, input and map marker has an accessible name; toggles expose `aria-pressed`
+- Screen-reader announcements for dispatch, SOS, hazards and mode changes (`role="status"`)
+- Text alternatives for the People Served ring and the stock chart
+- The Why? dialog moves focus in, traps Tab, closes on Escape and restores focus
+- Visible `:focus-visible` outlines, WCAG AA text contrast in both themes, reduced-motion support
+
+### Performance
+
+- World snapshots are built and JSON-encoded once per state change and shared by all clients
+- JSON responses are gzip-compressed (about 85% smaller)
+- The map redraws roads, junctions, hazards, warehouses and camps only when they change;
+  only trucks and routes update on every tick
+- Routing uses a heap-based Dijkstra (sub-millisecond on the city graph)
+
+### Security
+
+- Strict Content Security Policy, `X-Frame-Options: DENY`, `nosniff`, Referrer and Permissions policies
+- Subresource Integrity hashes on the Leaflet CDN files
+- Input limits on every request (SOS length, coordinates, weather ranges, order ID format)
+- No secrets in the repo: the Gemini key comes from the environment only;
+  AI output is never trusted for numbers (they are verified against real data)
+
 ## Tech stack
 
 - **Backend:** Python 3.12, FastAPI, Uvicorn, Pydantic
@@ -119,6 +162,8 @@ frontend/
   styles.css           Frosted-glass design, light and dark themes
   app.js               Map, live updates and UI logic
   config.js            Which backend URL the page talks to
+  theme-init.js        Applies the saved theme before first paint
+tests/                 pytest suite (API, agents, routing, inventory, accessibility)
 render.yaml            Render deployment config
 vercel.json            Vercel deployment config
 ```
